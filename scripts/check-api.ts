@@ -40,16 +40,32 @@ async function main(): Promise<void> {
   const elevenlabs = new ElevenLabsClient({ apiKey });
 
   console.log("Checking ElevenLabs API connectivity...");
-  const voicesResponse = await elevenlabs.voices.getAll();
-  const voices = voicesResponse.voices ?? [];
-  console.log(`Connected! Found ${voices.length} accessible voice(s).`);
+  try {
+    const voicesResponse = await elevenlabs.voices.getAll();
+    const voices = voicesResponse.voices ?? [];
+    console.log(`Connected (voices_read)! Found ${voices.length} accessible voice(s).`);
 
-  if (voices.length > 0) {
-    const preview = voices
-      .slice(0, 5)
-      .map((v) => `${v.name} (${v.voiceId})`)
-      .join(", ");
-    console.log(`Sample voices: ${preview}`);
+    if (voices.length > 0) {
+      const preview = voices
+        .slice(0, 5)
+        .map((v) => `${v.name} (${v.voiceId})`)
+        .join(", ");
+      console.log(`Sample voices: ${preview}`);
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (!message.includes("missing_permissions") && !message.includes("voices_read")) {
+      throw err;
+    }
+    console.log("Key does not have optional voices_read scope; checking ElevenAgents (convai_read)...");
+    const res = await fetch("https://api.elevenlabs.io/v1/convai/agents", {
+      headers: { "xi-api-key": apiKey },
+    });
+    if (!res.ok) {
+      throw new Error(`ElevenAgents check failed (${res.status}): ${await res.text()}`);
+    }
+    const data = (await res.json()) as { agents?: Array<{ agent_id?: string; name?: string }> };
+    console.log(`Connected (convai_read)! Found ${data.agents?.length ?? 0} existing agent(s).`);
   }
 
   if (process.argv.includes("--tts")) {

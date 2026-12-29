@@ -31,6 +31,7 @@
                 },
                 "productArea": {
                   "type": "string",
+                  "description": "Affected ElevenLabs product area",
                   "enum": [
                     "elevenagents",
                     "tts",
@@ -44,6 +45,7 @@
                 },
                 "issueCategory": {
                   "type": "string",
+                  "description": "Primary technical issue category",
                   "enum": [
                     "outage_or_5xx",
                     "auth_or_rate_limit",
@@ -57,10 +59,12 @@
                 },
                 "environment": {
                   "type": "string",
+                  "description": "Deployment environment where the issue occurs",
                   "enum": ["production", "staging", "development", "unknown"]
                 },
                 "planTier": {
                   "type": "string",
+                  "description": "Customer ElevenLabs plan tier if known",
                   "enum": [
                     "free",
                     "starter",
@@ -78,6 +82,7 @@
                 },
                 "transportMode": {
                   "type": "string",
+                  "description": "Transport or protocol involved in the issue",
                   "enum": ["webrtc", "websocket", "rest", "webhook", "dashboard", "unknown"]
                 },
                 "sdkOrClient": {
@@ -98,6 +103,7 @@
                 },
                 "suggestedSeverity": {
                   "type": "string",
+                  "description": "Suggested triage severity from P1 (critical outage) to P4 (low/general)",
                   "enum": ["P1", "P2", "P3", "P4"]
                 }
               }
