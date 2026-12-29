@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { determineSeverityAndQueue, formatTicketAsMarkdown } from "./routing.js";
-import type { TriageTicket } from "./schema.js";
+import { CreateTicketInputSchema, type TriageTicket } from "./schema.js";
 
 describe("determineSeverityAndQueue", () => {
   it("routes widespread production 5xx outage on enterprise to P1 oncall", () => {
@@ -80,5 +80,69 @@ describe("formatTicketAsMarkdown", () => {
     expect(md).toContain("`TSE-12345678`");
     expect(md).toContain("`tse-general`");
     expect(md).toContain("`conv_abc`");
+  });
+
+  it("includes redaction notice and post-call failureReason when present", () => {
+    const ticket: TriageTicket = {
+      id: "TSE-99999999",
+      createdAt: "2026-12-29T00:00:00.000Z",
+      status: "open",
+      severity: "P2",
+      assignedQueue: "tse-realtime-api",
+      routingReason: "Connection failure.",
+      title: "Call failed to initiate",
+      summary: "WebRTC call failed during initiation with secret redacted.",
+      productArea: "elevenagents",
+      issueCategory: "connection_failure",
+      environment: "production",
+      planTier: "pro",
+      transportMode: "webrtc",
+      secretsRedacted: true,
+      postCallAnalysis: {
+        conversationId: "conv_fail_1",
+        receivedAt: "2026-12-29T00:01:00.000Z",
+        eventType: "call_initiation_failure",
+        callSuccessful: "failure",
+        failureReason: "sip_trunk_unavailable",
+        dataCollection: {},
+        evaluations: [],
+      },
+    };
+
+    const md = formatTicketAsMarkdown(ticket);
+    expect(md).toContain("Secrets Redacted:** Yes");
+    expect(md).toContain("call_initiation_failure");
+    expect(md).toContain("sip_trunk_unavailable");
+  });
+});
+
+describe("CreateTicketInputSchema customerEmail trimming", () => {
+  it("trims whitespace around valid email and accepts empty or whitespace-only string", () => {
+    const base = {
+      title: "Valid issue title",
+      summary: "A sufficiently detailed issue summary.",
+    };
+
+    const trimmed = CreateTicketInputSchema.parse({
+      ...base,
+      customerEmail: "  dev@example.com  ",
+    });
+    expect(trimmed.customerEmail).toBe("dev@example.com");
+
+    expect(
+      CreateTicketInputSchema.parse({ ...base, customerEmail: "   " })
+        .customerEmail,
+    ).toBe("");
+    expect(
+      CreateTicketInputSchema.parse({ ...base, customerEmail: "" })
+        .customerEmail,
+    ).toBe("");
+    expect(
+      CreateTicketInputSchema.parse(base).customerEmail,
+    ).toBeUndefined();
+    expect(
+      CreateTicketInputSchema.safeParse({ ...base, customerEmail: "not-email" })
+        .success,
+    ).toBe(false);
   });
 });

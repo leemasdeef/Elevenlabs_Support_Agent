@@ -80,7 +80,11 @@ export const TriageTicketDraftSchema = z.object({
   sdkOrClient: z.string().max(120).optional(),
   reproSteps: z.string().max(2000).optional(),
   impactSummary: z.string().max(500).optional(),
-  customerEmail: z.string().email().optional().or(z.literal("")),
+  customerEmail: z
+    .string()
+    .trim()
+    .pipe(z.union([z.literal(""), z.string().email()]))
+    .optional(),
   conversationId: z.string().max(160).optional(),
   suggestedSeverity: SeveritySchema.optional(),
 });
@@ -106,6 +110,10 @@ export type PostCallEvaluation = z.infer<typeof PostCallEvaluationSchema>;
 export const PostCallAnalysisSchema = z.object({
   conversationId: z.string(),
   receivedAt: z.string(),
+  eventType: z
+    .enum(["post_call_transcription", "call_initiation_failure"])
+    .optional(),
+  failureReason: z.string().optional(),
   callSuccessful: z.enum(["success", "failure", "unknown"]).optional(),
   transcriptSummary: z.string().optional(),
   dataCollection: z.record(z.unknown()).default({}),
@@ -133,6 +141,7 @@ export const TriageTicketSchema = z.object({
   impactSummary: z.string().optional(),
   customerEmail: z.string().optional(),
   conversationId: z.string().optional(),
+  secretsRedacted: z.boolean().optional(),
   postCallAnalysis: PostCallAnalysisSchema.optional(),
 });
 export type TriageTicket = z.infer<typeof TriageTicketSchema>;

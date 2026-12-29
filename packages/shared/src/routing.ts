@@ -123,6 +123,9 @@ export function formatTicketAsMarkdown(ticket: TriageTicket): string {
     ticket.conversationId
       ? `- **Conversation ID:** \`${ticket.conversationId}\``
       : null,
+    ticket.secretsRedacted
+      ? `- **Secrets Redacted:** Yes (sensitive values were automatically scrubbed)`
+      : null,
     "",
     "### Summary",
     ticket.summary,
@@ -138,7 +141,13 @@ export function formatTicketAsMarkdown(ticket: TriageTicket): string {
     lines.push(
       "",
       "### Post-Call Analysis",
+      ticket.postCallAnalysis.eventType
+        ? `- **Event Type:** \`${ticket.postCallAnalysis.eventType}\``
+        : null,
       `- **Call Successful:** ${ticket.postCallAnalysis.callSuccessful ?? "unknown"}`,
+      ticket.postCallAnalysis.failureReason
+        ? `- **Failure Reason:** ${ticket.postCallAnalysis.failureReason}`
+        : null,
       ticket.postCallAnalysis.transcriptSummary
         ? `- **Transcript Summary:** ${ticket.postCallAnalysis.transcriptSummary}`
         : null,
