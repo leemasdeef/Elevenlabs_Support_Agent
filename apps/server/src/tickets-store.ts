@@ -23,6 +23,12 @@ interface PersistedStoreState {
   pendingAnalyses: Record<string, PostCallAnalysis>;
 }
 
+export const DEFAULT_MAX_PENDING_ANALYSES = 200;
+
+export interface TicketStoreOptions {
+  maxPendingAnalyses?: number;
+}
+
 export interface AttachAnalysisResult {
   matchedTicket: TriageTicket | null;
   buffered: boolean;
@@ -57,12 +63,53 @@ function parseTicketsArray(items: unknown[]): TriageTicket[] {
 
 export class TicketStore {
   private readonly filePath: string;
+  private readonly maxPendingAnalyses: number;
   private tickets: TriageTicket[] = [];
   private pendingAnalyses = new Map<string, PostCallAnalysis>();
 
-  constructor(filePath?: string) {
+  constructor(filePath?: string, options: TicketStoreOptions = {}) {
     this.filePath = filePath ?? resolveDefaultTicketsStorePath();
+    this.maxPendingAnalyses = Math.max(
+      0,
+      options.maxPendingAnalyses ?? DEFAULT_MAX_PENDING_ANALYSES,
+    );
     this.load();
+  }
+
+  private prunePendingAnalyses(): void {
+    const overflow = this.pendingAnalyses.size - this.maxPendingAnalyses;
+    if (overflow <= 0) {
+      return;
+    }
+
+    const entries = [...this.pendingAnalyses.entries()].map(
+      ([conversationId, analysis], index) => ({
+        conversationId,
+        receivedAt: analysis.receivedAt,
+        receivedAtMs: Date.parse(analysis.receivedAt),
+        index,
+      }),
+    );
+
+    entries.sort((a, b) => {
+      const bothValidDates =
+        !Number.isNaN(a.receivedAtMs) && !Number.isNaN(b.receivedAtMs);
+      if (bothValidDates && a.receivedAtMs !== b.receivedAtMs) {
+        return a.receivedAtMs - b.receivedAtMs;
+      }
+      const lexical = a.receivedAt.localeCompare(b.receivedAt);
+      if (lexical !== 0) {
+        return lexical;
+      }
+      return a.index - b.index;
+    });
+
+    for (let i = 0; i < overflow; i++) {
+      const victim = entries[i];
+      if (victim) {
+        this.pendingAnalyses.delete(victim.conversationId);
+      }
+    }
   }
 
   get path(): string {
@@ -129,6 +176,7 @@ export class TicketStore {
               this.pendingAnalyses.set(conversationId, parsed.data);
             }
           }
+          this.prunePendingAnalyses();
         }
         return;
       }
@@ -223,7 +271,9 @@ export class TicketStore {
       (ticket) => ticket.conversationId === analysis.conversationId,
     );
     if (!match) {
+      this.pendingAnalyses.delete(analysis.conversationId);
       this.pendingAnalyses.set(analysis.conversationId, analysis);
+      this.prunePendingAnalyses();
       this.save();
       return { matchedTicket: null, buffered: true };
     }

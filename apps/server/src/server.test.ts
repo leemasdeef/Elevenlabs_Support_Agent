@@ -619,6 +619,69 @@ describe("TicketStore persistence and recovery", () => {
     expect(store.list()[0]?.id).toBe("TSE-LEGACY01");
     expect(store.pendingCount()).toBe(0);
   });
+
+  it("caps pendingAnalyses by evicting oldest receivedAt (tie-breaking by insertion order) and persists remaining entries", () => {
+    const dir = createTempDir();
+    const filePath = join(dir, "tickets.json");
+    const store1 = new TicketStore(filePath, { maxPendingAnalyses: 3 });
+
+    const makeAnalysis = (conversationId: string, receivedAt: string) => ({
+      conversationId,
+      receivedAt,
+      eventType: "post_call_transcription" as const,
+      callSuccessful: "success" as const,
+      transcriptSummary: `Summary for ${conversationId}`,
+      dataCollection: {},
+      evaluations: [],
+    });
+
+    // Two entries share the oldest timestamp; tie-break evicts conv_tie_first before conv_tie_second.
+    store1.attachPostCallAnalysis(
+      makeAnalysis("conv_tie_first", "2026-12-29T00:00:01.000Z"),
+    );
+    store1.attachPostCallAnalysis(
+      makeAnalysis("conv_tie_second", "2026-12-29T00:00:01.000Z"),
+    );
+    store1.attachPostCallAnalysis(
+      makeAnalysis("conv_newest", "2026-12-29T00:00:05.000Z"),
+    );
+    expect(store1.pendingCount()).toBe(3);
+
+    // Inserting an older timestamp than the cap allows should evict itself immediately.
+    store1.attachPostCallAnalysis(
+      makeAnalysis("conv_very_old", "2026-12-29T00:00:00.000Z"),
+    );
+    expect(store1.pendingCount()).toBe(3);
+
+    // Inserting a newer entry evicts conv_tie_first (oldest remaining, earliest inserted).
+    store1.attachPostCallAnalysis(
+      makeAnalysis("conv_newer", "2026-12-29T00:00:03.000Z"),
+    );
+    expect(store1.pendingCount()).toBe(3);
+
+    // Reload from disk and verify exact remaining set.
+    const store2 = new TicketStore(filePath, { maxPendingAnalyses: 3 });
+    expect(store2.pendingCount()).toBe(3);
+
+    const disk = JSON.parse(readFileSync(filePath, "utf8")) as {
+      pendingAnalyses: Record<string, unknown>;
+    };
+    expect(Object.keys(disk.pendingAnalyses).sort()).toEqual([
+      "conv_newer",
+      "conv_newest",
+      "conv_tie_second",
+    ]);
+
+    const attached = store2.create({
+      title: "Match newest pending",
+      summary: "Should still attach remaining buffered analysis after reload.",
+      conversationId: "conv_tie_second",
+    });
+    expect(attached.postCallAnalysis?.transcriptSummary).toBe(
+      "Summary for conv_tie_second",
+    );
+    expect(store2.pendingCount()).toBe(2);
+  });
 });
 
 describe("parseDotEnv", () => {
