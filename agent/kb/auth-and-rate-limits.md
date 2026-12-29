@@ -1,6 +1,6 @@
 # API Authentication, 401/403 & 429 Rate Limits
 
-Official Docs: https://elevenlabs.io/docs/eleven-api/quickstart
+Official Docs: https://elevenlabs.io/docs/api-reference/authentication
 
 ## Common Symptoms
 - `401 Unauthorized` / `invalid_api_key`

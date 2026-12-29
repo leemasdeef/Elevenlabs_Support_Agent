@@ -1,6 +1,6 @@
 # ElevenAgents Connections: Signed URLs, WebRTC & WebSocket
 
-Official Docs: https://elevenlabs.io/docs/eleven-agents/guides/authenticate-users
+Official Docs: https://elevenlabs.io/docs/eleven-agents/customization/authentication
 
 ## Common Symptoms
 - Session disconnects immediately (`1006` / `1008`)

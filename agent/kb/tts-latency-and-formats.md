@@ -1,6 +1,6 @@
 # TTS Streaming Latency, Output Formats & Models
 
-Official Docs: https://elevenlabs.io/docs/eleven-api/best-practices/latency-optimization
+Official Docs: https://elevenlabs.io/docs/eleven-api/guides/how-to/best-practices/latency-optimization
 
 ## Common Symptoms
 - High time-to-first-byte (TTFB)

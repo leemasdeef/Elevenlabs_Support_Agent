@@ -10,7 +10,7 @@ export const KB_DOC_INDEX: KbDocMeta[] = [
     id: "auth-and-rate-limits",
     file: "auth-and-rate-limits.md",
     title: "API Authentication, 401/403 & 429 Rate Limits",
-    url: "https://elevenlabs.io/docs/eleven-api/quickstart",
+    url: "https://elevenlabs.io/docs/api-reference/authentication",
     category: "billing_auth",
     summary:
       "Diagnose xi-api-key header issues, scoped key permissions, concurrency limits, and 429 backoff strategies.",
@@ -32,7 +32,7 @@ export const KB_DOC_INDEX: KbDocMeta[] = [
     id: "agents-connections-and-signed-urls",
     file: "agents-connections-and-signed-urls.md",
     title: "ElevenAgents Connections: Signed URLs, WebRTC & WebSocket",
-    url: "https://elevenlabs.io/docs/eleven-agents/guides/authenticate-users",
+    url: "https://elevenlabs.io/docs/eleven-agents/customization/authentication",
     category: "elevenagents",
     summary:
       "Fix expired signed URLs (15 min TTL), WebRTC vs WebSocket disconnects, microphone permissions, and text-only chat mode.",
@@ -76,7 +76,7 @@ export const KB_DOC_INDEX: KbDocMeta[] = [
     id: "tts-latency-and-formats",
     file: "tts-latency-and-formats.md",
     title: "TTS Streaming Latency, Output Formats & Models",
-    url: "https://elevenlabs.io/docs/eleven-api/best-practices/latency-optimization",
+    url: "https://elevenlabs.io/docs/eleven-api/guides/how-to/best-practices/latency-optimization",
     category: "tts",
     summary:
       "Reduce time-to-first-byte with streaming endpoints, low-latency models, appropriate output_format, and region routing.",
