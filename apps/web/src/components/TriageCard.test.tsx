@@ -158,4 +158,52 @@ describe("TriageCard", () => {
     expect(jsonArg.assignedQueue).toBe("tse-general");
     expect(jsonArg.title).toBe("Webhook HMAC mismatch");
   });
+
+  it("redacts secrets when copying an unsubmitted draft as Markdown or JSON", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const rawApiKey = "sk_live_clipboard_secret_123456";
+    const rawWebhookSecret = "whsec_clipboard_secret_987";
+
+    render(
+      <StatefulTriageCard
+        initialDraft={{
+          title: "Auth failure copying draft",
+          summary: `Tried ${rawApiKey} with webhook ${rawWebhookSecret}.`,
+          errorCode: `xi-api-key: ${rawApiKey}`,
+          productArea: "billing_auth",
+          issueCategory: "auth_or_rate_limit",
+          environment: "staging",
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "MD" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const mdArg = writeText.mock.calls[0]?.[0] as string;
+    expect(mdArg).toContain("[REDACTED_API_KEY]");
+    expect(mdArg).toContain("[REDACTED_WEBHOOK_SECRET]");
+    expect(mdArg).toContain("Secrets Redacted:** Yes");
+    expect(mdArg).not.toContain(rawApiKey);
+    expect(mdArg).not.toContain(rawWebhookSecret);
+
+    fireEvent.click(screen.getByRole("button", { name: "JSON" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    const jsonRaw = writeText.mock.calls[1]?.[0] as string;
+    expect(jsonRaw).not.toContain(rawApiKey);
+    expect(jsonRaw).not.toContain(rawWebhookSecret);
+    const jsonArg = JSON.parse(jsonRaw) as {
+      summary: string;
+      errorCode?: string;
+      secretsRedacted?: boolean;
+    };
+    expect(jsonArg.summary).toContain("[REDACTED_API_KEY]");
+    expect(jsonArg.summary).toContain("[REDACTED_WEBHOOK_SECRET]");
+    expect(jsonArg.errorCode).toContain("[REDACTED_API_KEY]");
+    expect(jsonArg.secretsRedacted).toBe(true);
+  });
 });

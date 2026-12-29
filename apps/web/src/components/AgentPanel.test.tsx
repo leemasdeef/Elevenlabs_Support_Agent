@@ -271,15 +271,36 @@ describe("AgentPanel", () => {
     ).toBeInTheDocument();
   });
 
-  it("emits simulated tool-call chips when clicking a preview scenario button", () => {
+  it("emits simulated tool-call chips with KB_DOC_INDEX titles, supports switching scenarios, and clears transcript", () => {
     const { onLoadScenario } = renderPanel();
 
     fireEvent.click(screen.getByRole("button", { name: "Preview P1 Outage" }));
     expect(onLoadScenario).toHaveBeenCalledWith("p1");
 
-    const chips = screen.getAllByTestId("tool-call-chip");
+    let chips = screen.getAllByTestId("tool-call-chip");
     expect(chips).toHaveLength(2);
     expect(chips[0]).toHaveTextContent("update_triage_card");
-    expect(chips[1]).toHaveTextContent("suggest_doc_link");
+    expect(chips[1]).toHaveTextContent(
+      "ElevenAgents Connections: Signed URLs, WebRTC & WebSocket",
+    );
+
+    // Compact toolbar keeps scenario switching available when disconnected
+    fireEvent.click(
+      screen.getByRole("button", { name: "Preview Webhook HMAC" }),
+    );
+    expect(onLoadScenario).toHaveBeenCalledWith("webhook");
+
+    chips = screen.getAllByTestId("tool-call-chip");
+    expect(chips).toHaveLength(4);
+    expect(chips[3]).toHaveTextContent(
+      "Post-Call Webhooks & HMAC Signature Verification",
+    );
+
+    // Clear resets transcript back to empty state
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.queryAllByTestId("tool-call-chip")).toHaveLength(0);
+    expect(
+      screen.getByText("Ready to triage an ElevenLabs support issue"),
+    ).toBeInTheDocument();
   });
 });

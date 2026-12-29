@@ -39,7 +39,7 @@ const SCENARIO_TOOL_EVENTS: Record<
   {
     label: string;
     fields: string[];
-    docTitle: string;
+    docId: string;
   }
 > = {
   p1: {
@@ -53,7 +53,7 @@ const SCENARIO_TOOL_EVENTS: Record<
       "errorCode",
       "impactSummary",
     ],
-    docTitle: "ElevenAgents Connections & Signed URLs",
+    docId: "agents-connections-and-signed-urls",
   },
   webhook: {
     label: "Webhook HMAC",
@@ -66,7 +66,7 @@ const SCENARIO_TOOL_EVENTS: Record<
       "errorCode",
       "sdkOrClient",
     ],
-    docTitle: "Post-Call Webhooks & HMAC Verification",
+    docId: "webhooks-and-hmac",
   },
   security: {
     label: "401 Auth Triage",
@@ -79,9 +79,13 @@ const SCENARIO_TOOL_EVENTS: Record<
       "errorCode",
       "sdkOrClient",
     ],
-    docTitle: "Authentication, Scoped Keys & Rate Limits",
+    docId: "auth-and-rate-limits",
   },
 };
+
+function getScenarioDocTitle(docId: string): string {
+  return KB_DOC_INDEX.find((item) => item.id === docId)?.title ?? docId;
+}
 
 interface AgentPanelProps {
   apiReady: boolean;
@@ -287,19 +291,24 @@ export function AgentPanel({
     (scenario: PreviewScenario) => {
       onLoadScenario(scenario);
       const meta = SCENARIO_TOOL_EVENTS[scenario];
+      const docTitle = getScenarioDocTitle(meta.docId);
       appendEntry("system", `Loaded preview scenario: ${meta.label}`);
       const fieldsDetail = meta.fields.join(", ");
       appendEntry("tool", `update_triage_card (${fieldsDetail})`, {
         toolName: "update_triage_card",
         toolDetail: fieldsDetail,
       });
-      appendEntry("tool", `suggest_doc_link (${meta.docTitle})`, {
+      appendEntry("tool", `suggest_doc_link (${docTitle})`, {
         toolName: "suggest_doc_link",
-        toolDetail: meta.docTitle,
+        toolDetail: docTitle,
       });
     },
     [appendEntry, onLoadScenario],
   );
+
+  const handleClearTranscript = useCallback(() => {
+    setTranscript([]);
+  }, []);
 
   const statusColor = isConnected
     ? "bg-emerald-500"
@@ -439,6 +448,42 @@ export function AgentPanel({
         <div className="mx-5 mt-3 flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
           <span>{error}</span>
+        </div>
+      )}
+
+      {transcript.length > 0 && !isConnected && (
+        <div className="mx-5 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950/80 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[11px] text-zinc-500">Scenarios:</span>
+            <button
+              type="button"
+              onClick={() => handlePreviewScenario("p1")}
+              className="rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1 text-[11px] text-zinc-200 transition hover:border-rose-500/60 hover:bg-zinc-800"
+            >
+              Preview P1 Outage
+            </button>
+            <button
+              type="button"
+              onClick={() => handlePreviewScenario("webhook")}
+              className="rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1 text-[11px] text-zinc-200 transition hover:border-indigo-500/60 hover:bg-zinc-800"
+            >
+              Preview Webhook HMAC
+            </button>
+            <button
+              type="button"
+              onClick={() => handlePreviewScenario("security")}
+              className="rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1 text-[11px] text-zinc-200 transition hover:border-amber-500/60 hover:bg-zinc-800"
+            >
+              Preview 401 Auth Triage
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={handleClearTranscript}
+            className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            Clear
+          </button>
         </div>
       )}
 

@@ -78,6 +78,7 @@ export function TriageCard({
     Boolean(draft.summary && draft.summary.trim().length >= 10);
 
   const copyPayload = async (mode: "md" | "json") => {
+    const safeDraft = draftRedaction.data;
     const ticketForCopy: TriageTicket = lastCreated ?? {
       id: "DRAFT",
       createdAt: new Date().toISOString(),
@@ -85,19 +86,20 @@ export function TriageCard({
       severity: routing.severity,
       assignedQueue: routing.assignedQueue,
       routingReason: routing.routingReason,
-      title: draft.title ?? "Untitled support issue",
-      summary: draft.summary ?? "",
-      productArea: draft.productArea ?? "other",
-      issueCategory: draft.issueCategory ?? "unknown",
-      environment: draft.environment ?? "unknown",
-      planTier: draft.planTier ?? "unknown",
-      errorCode: draft.errorCode,
-      transportMode: draft.transportMode ?? "unknown",
-      sdkOrClient: draft.sdkOrClient,
-      reproSteps: draft.reproSteps,
-      impactSummary: draft.impactSummary,
-      customerEmail: draft.customerEmail || undefined,
-      conversationId: draft.conversationId,
+      title: safeDraft.title ?? "Untitled support issue",
+      summary: safeDraft.summary ?? "",
+      productArea: safeDraft.productArea ?? "other",
+      issueCategory: safeDraft.issueCategory ?? "unknown",
+      environment: safeDraft.environment ?? "unknown",
+      planTier: safeDraft.planTier ?? "unknown",
+      errorCode: safeDraft.errorCode,
+      transportMode: safeDraft.transportMode ?? "unknown",
+      sdkOrClient: safeDraft.sdkOrClient,
+      reproSteps: safeDraft.reproSteps,
+      impactSummary: safeDraft.impactSummary,
+      customerEmail: safeDraft.customerEmail || undefined,
+      conversationId: safeDraft.conversationId,
+      secretsRedacted: draftRedaction.redactionCount > 0 || undefined,
     };
     const text =
       mode === "md"
