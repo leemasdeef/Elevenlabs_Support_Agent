@@ -56,6 +56,7 @@ function startServer(
   const kb = new KbSearchIndex(resolve(process.cwd(), "agent/kb"));
   const app = createApp({
     env: {
+      NODE_ENV: "development",
       PORT: 0,
       ELEVENLABS_API_KEY: "sk_test_key",
       ELEVENLABS_AGENT_ID: "agent_test_123",
@@ -729,6 +730,249 @@ describe("Triage API server", () => {
     const missingRes = await fetch(`${baseUrl}/api/kb/does-not-exist`);
     expect(missingRes.status).toBe(404);
     expect(await missingRes.json()).toEqual({ error: "Runbook not found" });
+  });
+
+  it("serves GET /api/tickets/insights before /:id with accurate counts, productGaps, and markdownDigest", async () => {
+    const dir = createTempDir();
+    const { server, baseUrl } = await startServer(makeRealWebhookService(), dir);
+    servers.push(server);
+
+    const createPayload = (title: string, errorCode: string) => ({
+      title,
+      summary: "Production ElevenAgents connection failure during token exchange.",
+      productArea: "elevenagents",
+      issueCategory: "connection_failure",
+      environment: "production",
+      planTier: "enterprise",
+      errorCode,
+      impactSummary: "All live calls impacted",
+    });
+
+    const t1Res = await fetch(`${baseUrl}/api/tickets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(createPayload("First outage", "http 503")),
+    });
+    const t2Res = await fetch(`${baseUrl}/api/tickets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(createPayload("Second outage", "HTTP 503")),
+    });
+    expect(t1Res.status).toBe(201);
+    expect(t2Res.status).toBe(201);
+
+    const res = await fetch(`${baseUrl}/api/tickets/insights`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      insights: {
+        totalTickets: number;
+        topErrorCodes: Array<{ code: string; count: number }>;
+        productGaps: Array<{
+          key: string;
+          count: number;
+          highestSeverity: string;
+        }>;
+      };
+      markdownDigest: string;
+    };
+
+    expect(body.insights.totalTickets).toBe(2);
+    expect(body.insights.topErrorCodes).toEqual([
+      { code: "HTTP 503", count: 2 },
+    ]);
+    expect(body.insights.productGaps).toHaveLength(1);
+    expect(body.insights.productGaps[0]).toMatchObject({
+      key: "elevenagents:connection_failure",
+      count: 2,
+      highestSeverity: "P1",
+    });
+    expect(body.markdownDigest).toContain("# Engineering & Product Gap Digest");
+    expect(body.markdownDigest).toContain("elevenagents / connection_failure");
+  });
+
+  it("simulates real signed webhooks (valid, call_initiation_failure, tamper, wrongSecret, expired) and gates production", async () => {
+    const dir = createTempDir();
+    // Omit ELEVENLABS_WEBHOOK_SECRET in dev mode -> exercises local_simulator fallback!
+    const { server, baseUrl } = await startServer(makeRealWebhookService(), dir, {
+      NODE_ENV: "development",
+      ELEVENLABS_WEBHOOK_SECRET: undefined,
+    });
+    servers.push(server);
+
+    const cfgRes = await fetch(`${baseUrl}/api/diagnostics/config`);
+    expect(cfgRes.status).toBe(200);
+    const cfg = (await cfgRes.json()) as Record<string, unknown>;
+    expect(cfg).toEqual({
+      webhookSimulatorEnabled: true,
+      secretMode: "local_simulator",
+    });
+    expect(JSON.stringify(cfg)).not.toContain("whsec_");
+
+    // Seed ticket matching conversationId
+    const ticketRes = await fetch(`${baseUrl}/api/tickets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Simulator target ticket",
+        summary: "Ready to receive simulated HMAC-signed webhook events.",
+        productArea: "webhooks",
+        issueCategory: "webhook_failure",
+        environment: "staging",
+        conversationId: "conv_sim_test_1",
+      }),
+    });
+    const { ticket } = (await ticketRes.json()) as { ticket: TriageTicket };
+
+    // 1. Tampered raw body -> webhookStatus: 400, verified: false
+    const tamperRes = await fetch(`${baseUrl}/api/diagnostics/simulate-webhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        conversationId: "conv_sim_test_1",
+        tamperBody: true,
+      }),
+    });
+    expect(tamperRes.status).toBe(200);
+    const tamperBody = (await tamperRes.json()) as {
+      webhookStatus: number;
+      verified: boolean;
+      secretMode: string;
+      signatureHeader: string;
+      matchedTicket: TriageTicket | null;
+    };
+    expect(tamperBody.webhookStatus).toBe(400);
+    expect(tamperBody.verified).toBe(false);
+    expect(tamperBody.secretMode).toBe("local_simulator");
+    expect(tamperBody.signatureHeader).toMatch(/^t=\d+,v0=[a-f0-9]{64}$/);
+    expect(tamperBody.matchedTicket).toBeNull();
+    expect(JSON.stringify(tamperBody)).not.toContain(
+      "whsec_local_simulator_dev_only",
+    );
+
+    // 2. Wrong secret -> webhookStatus: 400, verified: false
+    const wrongRes = await fetch(`${baseUrl}/api/diagnostics/simulate-webhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        conversationId: "conv_sim_test_1",
+        wrongSecret: true,
+      }),
+    });
+    expect(wrongRes.status).toBe(200);
+    const wrongBody = (await wrongRes.json()) as {
+      webhookStatus: number;
+      verified: boolean;
+    };
+    expect(wrongBody.webhookStatus).toBe(400);
+    expect(wrongBody.verified).toBe(false);
+
+    // 3. Expired timestamp -> webhookStatus: 400, verified: false
+    const expRes = await fetch(`${baseUrl}/api/diagnostics/simulate-webhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        conversationId: "conv_sim_test_1",
+        expiredTimestamp: true,
+      }),
+    });
+    expect(expRes.status).toBe(200);
+    const expBody = (await expRes.json()) as {
+      webhookStatus: number;
+      verified: boolean;
+    };
+    expect(expBody.webhookStatus).toBe(400);
+    expect(expBody.verified).toBe(false);
+
+    // 4. Valid post_call_transcription -> webhookStatus: 200, verified: true, enriches ticket
+    const okRes = await fetch(`${baseUrl}/api/diagnostics/simulate-webhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        conversationId: "conv_sim_test_1",
+        eventType: "post_call_transcription",
+        callSuccessful: "success",
+      }),
+    });
+    expect(okRes.status).toBe(200);
+    const okBody = (await okRes.json()) as {
+      webhookStatus: number;
+      verified: boolean;
+      matchedTicket: TriageTicket | null;
+      webhookResponse: { matchedTicketId: string | null; buffered: boolean };
+    };
+    expect(okBody.webhookStatus).toBe(200);
+    expect(okBody.verified).toBe(true);
+    expect(okBody.webhookResponse.matchedTicketId).toBe(ticket.id);
+    expect(okBody.webhookResponse.buffered).toBe(false);
+    expect(okBody.matchedTicket?.postCallAnalysis?.eventType).toBe(
+      "post_call_transcription",
+    );
+    expect(okBody.matchedTicket?.postCallAnalysis?.evaluations).toHaveLength(3);
+
+    // 5. Valid call_initiation_failure -> attaches failureReason
+    const failEventRes = await fetch(
+      `${baseUrl}/api/diagnostics/simulate-webhook`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          conversationId: "conv_sim_test_1",
+          eventType: "call_initiation_failure",
+          failureReason: "sip_503_unavailable",
+        }),
+      },
+    );
+    expect(failEventRes.status).toBe(200);
+    const failEventBody = (await failEventRes.json()) as {
+      webhookStatus: number;
+      verified: boolean;
+      matchedTicket: TriageTicket | null;
+    };
+    expect(failEventBody.webhookStatus).toBe(200);
+    expect(failEventBody.verified).toBe(true);
+    expect(failEventBody.matchedTicket?.postCallAnalysis?.eventType).toBe(
+      "call_initiation_failure",
+    );
+    expect(failEventBody.matchedTicket?.postCallAnalysis?.failureReason).toBe(
+      "sip_503_unavailable",
+    );
+
+    // 6. Production without ENABLE_WEBHOOK_SIMULATOR=true -> 403 on simulator and 503 on unconfigured webhook
+    const prodDir = createTempDir();
+    const prod = await startServer(makeRealWebhookService(), prodDir, {
+      NODE_ENV: "production",
+      ELEVENLABS_WEBHOOK_SECRET: undefined,
+      ENABLE_WEBHOOK_SIMULATOR: undefined,
+    });
+    servers.push(prod.server);
+
+    const prodCfg = (await (
+      await fetch(`${prod.baseUrl}/api/diagnostics/config`)
+    ).json()) as { webhookSimulatorEnabled: boolean; secretMode: string };
+    expect(prodCfg).toEqual({
+      webhookSimulatorEnabled: false,
+      secretMode: "unconfigured",
+    });
+
+    const prodSimRes = await fetch(
+      `${prod.baseUrl}/api/diagnostics/simulate-webhook`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversationId: "conv_blocked" }),
+      },
+    );
+    expect(prodSimRes.status).toBe(403);
+
+    const prodWebhookRes = await fetch(`${prod.baseUrl}/api/webhooks/post-call`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "ElevenLabs-Signature": "t=1,v0=abc",
+      },
+      body: JSON.stringify({ type: "post_call_transcription" }),
+    });
+    expect(prodWebhookRes.status).toBe(503);
   });
 });
 
