@@ -121,10 +121,23 @@ export const PostCallAnalysisSchema = z.object({
 });
 export type PostCallAnalysis = z.infer<typeof PostCallAnalysisSchema>;
 
+export const UpdateTicketInputSchema = z
+  .object({
+    status: TicketStatusSchema.optional(),
+    resolutionNotes: z.string().trim().max(2000).optional(),
+  })
+  .refine(
+    (data) => data.status !== undefined || data.resolutionNotes !== undefined,
+    { message: "At least one field (status or resolutionNotes) is required" },
+  );
+export type UpdateTicketInput = z.infer<typeof UpdateTicketInputSchema>;
+
 export const TriageTicketSchema = z.object({
   id: z.string(),
   createdAt: z.string(),
+  updatedAt: z.string().optional(),
   status: TicketStatusSchema,
+  resolutionNotes: z.string().optional(),
   severity: SeveritySchema,
   assignedQueue: RoutingQueueSchema,
   routingReason: z.string(),
