@@ -45,6 +45,7 @@ const SAMPLE_FULL_DOC: KbDocFull = {
 
 ## Quick Triage Checks
 - Confirm **ulaw_8000** audio format and \`TLS/SRTP\` transport.
+- **Audio Format Mismatch (\`ulaw_8000\`):** Verify Twilio sends 8 kHz mu-law payloads.
 
 ### JavaScript / TypeScript
 \`\`\`javascript
@@ -96,6 +97,14 @@ describe("DocSuggestions & RunbookModal", () => {
 
     const dialog = screen.getByRole("dialog");
     expect(dialog).toBeInTheDocument();
+    const nestedCode = screen
+      .getAllByText("ulaw_8000")
+      .find((el) => el.tagName === "CODE");
+    expect(nestedCode).toBeDefined();
+    expect(nestedCode?.closest("strong")).toHaveTextContent(
+      "Audio Format Mismatch (ulaw_8000):",
+    );
+    expect(dialog.textContent).not.toContain("`");
     expect(screen.getByText("export const sampleRate = 8000;")).toBeInTheDocument();
     expect(screen.getByText("SAMPLE_RATE = 8000")).toBeInTheDocument();
 

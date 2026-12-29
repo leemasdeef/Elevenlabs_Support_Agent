@@ -114,7 +114,7 @@ function renderInline(text: string): ReactNode[] {
     } else if (token.startsWith("**") && token.endsWith("**")) {
       nodes.push(
         <strong key={key++} className="font-semibold text-zinc-100">
-          {token.slice(2, -2)}
+          {renderInline(token.slice(2, -2))}
         </strong>,
       );
     } else {
