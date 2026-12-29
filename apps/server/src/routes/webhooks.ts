@@ -4,10 +4,16 @@ import { type AppEnv, isConfiguredValue } from "../env.js";
 import type { ElevenLabsService } from "../elevenlabs.js";
 import type { TicketStore } from "../tickets-store.js";
 
-interface PostCallTranscriptionPayload {
+interface ElevenLabsWebhookPayload {
   type?: string;
   data?: {
     conversation_id?: string;
+    failure_reason?: string;
+    metadata?: {
+      error?: {
+        reason?: string;
+      };
+    };
     analysis?: {
       call_successful?: "success" | "failure" | "unknown";
       transcript_summary?: string;
@@ -24,8 +30,8 @@ interface PostCallTranscriptionPayload {
   };
 }
 
-function extractPostCallAnalysis(
-  payload: PostCallTranscriptionPayload,
+function extractPostCallTranscription(
+  payload: ElevenLabsWebhookPayload,
 ): PostCallAnalysis | null {
   const conversationId = payload.data?.conversation_id;
   if (!conversationId) return null;
@@ -49,10 +55,33 @@ function extractPostCallAnalysis(
   return {
     conversationId,
     receivedAt: new Date().toISOString(),
+    eventType: "post_call_transcription",
     callSuccessful: analysis?.call_successful,
     transcriptSummary: analysis?.transcript_summary,
     dataCollection,
     evaluations,
+  };
+}
+
+function extractCallInitiationFailure(
+  payload: ElevenLabsWebhookPayload,
+): PostCallAnalysis | null {
+  const conversationId = payload.data?.conversation_id;
+  if (!conversationId) return null;
+
+  const failureReason =
+    payload.data?.failure_reason ??
+    payload.data?.metadata?.error?.reason ??
+    "unknown";
+
+  return {
+    conversationId,
+    receivedAt: new Date().toISOString(),
+    eventType: "call_initiation_failure",
+    failureReason,
+    callSuccessful: "failure",
+    dataCollection: {},
+    evaluations: [],
   };
 }
 
@@ -93,13 +122,13 @@ export function createWebhooksRouter(
         return;
       }
 
-      let event: PostCallTranscriptionPayload;
+      let event: ElevenLabsWebhookPayload;
       try {
         event = (await elevenlabs.constructWebhookEvent(
           rawBody,
           signature,
           env.ELEVENLABS_WEBHOOK_SECRET,
-        )) as PostCallTranscriptionPayload;
+        )) as ElevenLabsWebhookPayload;
       } catch (error) {
         const message =
           error instanceof Error ? error.message : "Invalid webhook signature";
@@ -107,22 +136,31 @@ export function createWebhooksRouter(
         return;
       }
 
+      let analysis: PostCallAnalysis | null = null;
       if (event.type === "post_call_transcription") {
-        const analysis = extractPostCallAnalysis(event);
-        if (analysis) {
-          const { matchedTicket, buffered } =
-            store.attachPostCallAnalysis(analysis);
-          res.status(200).json({
-            received: true,
-            type: event.type,
-            matchedTicketId: matchedTicket?.id ?? null,
-            buffered,
-          });
-          return;
-        }
+        analysis = extractPostCallTranscription(event);
+      } else if (event.type === "call_initiation_failure") {
+        analysis = extractCallInitiationFailure(event);
       }
 
-      res.status(200).json({ received: true, type: event.type ?? "unknown" });
+      if (analysis) {
+        const { matchedTicket, buffered } =
+          store.attachPostCallAnalysis(analysis);
+        res.status(200).json({
+          received: true,
+          type: event.type,
+          matchedTicketId: matchedTicket?.id ?? null,
+          buffered,
+        });
+        return;
+      }
+
+      res.status(200).json({
+        received: true,
+        type: event.type ?? "unknown",
+        matchedTicketId: null,
+        buffered: false,
+      });
     },
   );
 

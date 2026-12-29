@@ -1,10 +1,12 @@
-import { Router } from "express";
+import { randomUUID } from "node:crypto";
+import { type RequestHandler, Router } from "express";
 import { type AppEnv, isConfiguredValue } from "../env.js";
 import type { ElevenLabsService } from "../elevenlabs.js";
 
 export function createSessionRouter(
   env: AppEnv,
   elevenlabs: ElevenLabsService,
+  signedUrlLimiter?: RequestHandler,
 ): Router {
   const router = Router();
 
@@ -16,7 +18,12 @@ export function createSessionRouter(
     });
   });
 
-  router.get("/signed-url", async (_req, res) => {
+  const signedUrlHandlers: RequestHandler[] = [];
+  if (signedUrlLimiter) {
+    signedUrlHandlers.push(signedUrlLimiter);
+  }
+
+  router.get("/signed-url", ...signedUrlHandlers, async (_req, res) => {
     if (!isConfiguredValue(env.ELEVENLABS_API_KEY)) {
       res.status(503).json({
         error: "ELEVENLABS_API_KEY is not configured on the server.",
@@ -37,9 +44,15 @@ export function createSessionRouter(
       const signedUrl = await elevenlabs.getSignedUrl(env.ELEVENLABS_AGENT_ID);
       res.json({ signedUrl });
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Failed to mint signed URL";
-      res.status(502).json({ error: message });
+      const requestId = randomUUID().slice(0, 8);
+      console.error(
+        `[session/signed-url] requestId=${requestId} failed:`,
+        error,
+      );
+      res.status(502).json({
+        error: "Failed to initialize ElevenLabs session",
+        requestId,
+      });
     }
   });
 
