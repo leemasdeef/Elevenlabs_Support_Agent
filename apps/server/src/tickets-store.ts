@@ -12,6 +12,7 @@ import {
   type CreateTicketInput,
   type PostCallAnalysis,
   PostCallAnalysisSchema,
+  type TicketStatus,
   type TriageTicket,
   TriageTicketSchema,
   determineSeverityAndQueue,
@@ -214,8 +215,50 @@ export class TicketStore {
     );
   }
 
+  getById(id: string): TriageTicket | null {
+    return this.tickets.find((ticket) => ticket.id === id) ?? null;
+  }
+
   pendingCount(): number {
     return this.pendingAnalyses.size;
+  }
+
+  update(
+    id: string,
+    patch: {
+      status?: TicketStatus;
+      resolutionNotes?: string;
+      secretsRedacted?: boolean;
+    },
+  ): TriageTicket | null {
+    const match = this.tickets.find((ticket) => ticket.id === id);
+    if (!match) {
+      return null;
+    }
+
+    if (patch.status !== undefined) {
+      match.status = patch.status;
+    }
+    if (patch.resolutionNotes !== undefined) {
+      match.resolutionNotes = patch.resolutionNotes || undefined;
+    }
+    if (patch.secretsRedacted) {
+      match.secretsRedacted = true;
+    }
+    match.updatedAt = new Date().toISOString();
+
+    this.save();
+    return match;
+  }
+
+  delete(id: string): boolean {
+    const index = this.tickets.findIndex((ticket) => ticket.id === id);
+    if (index === -1) {
+      return false;
+    }
+    this.tickets.splice(index, 1);
+    this.save();
+    return true;
   }
 
   create(input: CreateTicketRecordInput): TriageTicket {

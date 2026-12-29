@@ -168,6 +168,140 @@ describe("Triage API server", () => {
     expect(listBody.tickets[0]?.id).toBe(created.ticket.id);
   });
 
+  it("supports full ticket lifecycle CRUD (GET/:id, PATCH/:id with redaction, DELETE/:id, 400/404)", async () => {
+    const dir = createTempDir();
+    const { server, baseUrl, storePath } = await startServer(
+      makeRealWebhookService(),
+      dir,
+    );
+    servers.push(server);
+
+    // 404 on unknown ticket
+    expect((await fetch(`${baseUrl}/api/tickets/TSE-MISSING`)).status).toBe(404);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/tickets/TSE-MISSING`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "resolved" }),
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/tickets/TSE-MISSING`, {
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(404);
+
+    // Create ticket
+    const createRes = await fetch(`${baseUrl}/api/tickets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Staging webhook retry loop",
+        summary: "Webhook endpoint failed signature verification on retries.",
+        productArea: "webhooks",
+        issueCategory: "webhook_failure",
+        environment: "staging",
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { ticket: created } = (await createRes.json()) as {
+      ticket: TriageTicket;
+    };
+
+    // GET /:id
+    const getRes = await fetch(`${baseUrl}/api/tickets/${created.id}`);
+    expect(getRes.status).toBe(200);
+    const getBody = (await getRes.json()) as { ticket: TriageTicket };
+    expect(getBody.ticket.id).toBe(created.id);
+    expect(getBody.ticket.status).toBe("open");
+
+    // 400 on empty PATCH payload and invalid status
+    expect(
+      (
+        await fetch(`${baseUrl}/api/tickets/${created.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/tickets/${created.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "invalid_status" }),
+        })
+      ).status,
+    ).toBe(400);
+
+    // PATCH /:id with status + resolutionNotes containing a raw secret
+    const rawSecret = "whsec_patch_secret_987654";
+    const patchRes = await fetch(`${baseUrl}/api/tickets/${created.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        status: "resolved",
+        resolutionNotes: `Fixed raw body parser; rotated ${rawSecret}.`,
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patchBody = (await patchRes.json()) as {
+      ticket: TriageTicket;
+      redactionApplied: { count: number; patterns: string[] };
+    };
+    expect(patchBody.ticket.status).toBe("resolved");
+    expect(patchBody.ticket.updatedAt).toBeDefined();
+    expect(patchBody.ticket.secretsRedacted).toBe(true);
+    expect(patchBody.ticket.resolutionNotes).toContain(
+      "[REDACTED_WEBHOOK_SECRET]",
+    );
+    expect(patchBody.ticket.resolutionNotes).not.toContain(rawSecret);
+    expect(patchBody.redactionApplied).toEqual({
+      count: 1,
+      patterns: ["webhook_secret"],
+    });
+
+    // Subsequent status-only PATCH preserves secretsRedacted: true
+    const patch2Res = await fetch(`${baseUrl}/api/tickets/${created.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "in_progress" }),
+    });
+    expect(patch2Res.status).toBe(200);
+    const patch2Body = (await patch2Res.json()) as { ticket: TriageTicket };
+    expect(patch2Body.ticket.status).toBe("in_progress");
+    expect(patch2Body.ticket.secretsRedacted).toBe(true);
+
+    // Verify persistence across TicketStore reload and no raw secret on disk
+    const disk = readFileSync(storePath, "utf8");
+    expect(disk).not.toContain(rawSecret);
+    const reloaded = new TicketStore(storePath);
+    const reloadedTicket = reloaded.getById(created.id);
+    expect(reloadedTicket?.status).toBe("in_progress");
+    expect(reloadedTicket?.resolutionNotes).toContain(
+      "[REDACTED_WEBHOOK_SECRET]",
+    );
+    expect(reloadedTicket?.secretsRedacted).toBe(true);
+
+    // DELETE /:id
+    const deleteRes = await fetch(`${baseUrl}/api/tickets/${created.id}`, {
+      method: "DELETE",
+    });
+    expect(deleteRes.status).toBe(200);
+    expect(await deleteRes.json()).toEqual({ deleted: true, id: created.id });
+
+    // Confirm deleted from API and reloaded store
+    expect(
+      (await fetch(`${baseUrl}/api/tickets/${created.id}`)).status,
+    ).toBe(404);
+    expect(new TicketStore(storePath).getById(created.id)).toBeNull();
+  });
+
   it("redacts secrets end-to-end on POST /api/tickets and never persists raw secrets", async () => {
     const dir = createTempDir();
     const { server, baseUrl, storePath } = await startServer(
