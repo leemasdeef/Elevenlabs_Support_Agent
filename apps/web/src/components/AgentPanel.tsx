@@ -169,7 +169,7 @@ export function AgentPanel({
 
   const conversation = useConversation({
     textOnly: isTextOnly,
-    micMuted,
+    micMuted: isTextOnly ? undefined : micMuted,
     onConnect: ({ conversationId }) => {
       setError(null);
       if (conversationId) {
@@ -181,6 +181,8 @@ export function AgentPanel({
       );
     },
     onDisconnect: () => {
+      setMicMuted(false);
+      setSpeakerMuted(false);
       appendEntry("system", "Session ended.");
     },
     onMessage: (payload) => {
@@ -312,17 +314,23 @@ export function AgentPanel({
     sendTextMessage(secretCheck.value);
   }, [secretCheck.value, sendTextMessage]);
 
-  const toggleMicMute = useCallback(() => {
-    setMicMuted((prev) => !prev);
+  const handleSelectTransportMode = useCallback((mode: TransportMode) => {
+    setTransportMode(mode);
+    setMicMuted(false);
+    setSpeakerMuted(false);
   }, []);
 
+  const toggleMicMute = useCallback(() => {
+    if (isTextOnly) return;
+    setMicMuted((prev) => !prev);
+  }, [isTextOnly]);
+
   const toggleSpeakerMute = useCallback(() => {
-    setSpeakerMuted((prev) => {
-      const nextSpeakerMuted = !prev;
-      conversation.setVolume({ volume: nextSpeakerMuted ? 0 : 1 });
-      return nextSpeakerMuted;
-    });
-  }, [conversation]);
+    if (isTextOnly) return;
+    const nextSpeakerMuted = !speakerMuted;
+    setSpeakerMuted(nextSpeakerMuted);
+    conversation.setVolume({ volume: nextSpeakerMuted ? 0 : 1 });
+  }, [conversation, isTextOnly, speakerMuted]);
 
   const handlePreviewScenario = useCallback(
     (scenario: PreviewScenario) => {
@@ -387,7 +395,7 @@ export function AgentPanel({
                 type="button"
                 disabled={isConnected || isConnecting}
                 aria-pressed={transportMode === "text"}
-                onClick={() => setTransportMode("text")}
+                onClick={() => handleSelectTransportMode("text")}
                 className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 transition ${
                   transportMode === "text"
                     ? "bg-zinc-800 text-zinc-100"
@@ -401,7 +409,7 @@ export function AgentPanel({
                 type="button"
                 disabled={isConnected || isConnecting}
                 aria-pressed={transportMode === "voice-webrtc"}
-                onClick={() => setTransportMode("voice-webrtc")}
+                onClick={() => handleSelectTransportMode("voice-webrtc")}
                 className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 transition ${
                   transportMode === "voice-webrtc"
                     ? "bg-zinc-800 text-zinc-100"
@@ -415,7 +423,7 @@ export function AgentPanel({
                 type="button"
                 disabled={isConnected || isConnecting}
                 aria-pressed={transportMode === "voice-websocket"}
-                onClick={() => setTransportMode("voice-websocket")}
+                onClick={() => handleSelectTransportMode("voice-websocket")}
                 className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 transition ${
                   transportMode === "voice-websocket"
                     ? "bg-zinc-800 text-zinc-100"
