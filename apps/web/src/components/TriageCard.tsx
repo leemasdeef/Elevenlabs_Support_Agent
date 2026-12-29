@@ -20,7 +20,7 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 interface TriageCardProps {
   draft: TriageTicketDraft;
@@ -49,6 +49,15 @@ export function TriageCard({
   lastCreated,
 }: TriageCardProps) {
   const [copiedMode, setCopiedMode] = useState<"md" | "json" | null>(null);
+  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current !== null) {
+        clearTimeout(copyTimeoutRef.current);
+      }
+    };
+  }, []);
 
   const routing = determineSeverityAndQueue({
     productArea: draft.productArea,
@@ -105,9 +114,19 @@ export function TriageCard({
       mode === "md"
         ? formatTicketAsMarkdown(ticketForCopy)
         : JSON.stringify(ticketForCopy, null, 2);
-    await navigator.clipboard.writeText(text);
-    setCopiedMode(mode);
-    setTimeout(() => setCopiedMode(null), 1800);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedMode(mode);
+      if (copyTimeoutRef.current !== null) {
+        clearTimeout(copyTimeoutRef.current);
+      }
+      copyTimeoutRef.current = setTimeout(() => {
+        setCopiedMode(null);
+        copyTimeoutRef.current = null;
+      }, 2000);
+    } catch {
+      // Ignore clipboard write failures (e.g., permission denied or unavailable)
+    }
   };
 
   return (
@@ -466,6 +485,8 @@ export function TriageCard({
           <button
             type="button"
             onClick={() => void copyPayload("md")}
+            title="Copy Markdown escalation handoff brief to clipboard"
+            aria-label="Copy Markdown escalation handoff brief to clipboard"
             className="flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-2.5 text-xs text-zinc-200 transition hover:bg-zinc-700"
           >
             {copiedMode === "md" ? (
@@ -473,11 +494,13 @@ export function TriageCard({
             ) : (
               <Clipboard className="h-3.5 w-3.5" />
             )}
-            MD
+            {copiedMode === "md" ? "Copied!" : "Copy MD"}
           </button>
           <button
             type="button"
             onClick={() => void copyPayload("json")}
+            title="Copy structured JSON ticket payload to clipboard"
+            aria-label="Copy structured JSON ticket payload to clipboard"
             className="flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-2.5 text-xs text-zinc-200 transition hover:bg-zinc-700"
           >
             {copiedMode === "json" ? (
@@ -485,10 +508,24 @@ export function TriageCard({
             ) : (
               <FileJson className="h-3.5 w-3.5" />
             )}
-            JSON
+            {copiedMode === "json" ? "Copied!" : "Copy JSON"}
           </button>
         </div>
       </div>
+      {copiedMode && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-full border border-emerald-500/40 bg-emerald-950/95 px-4 py-2.5 text-xs font-medium text-emerald-100 shadow-lg shadow-emerald-950/50 backdrop-blur-sm"
+        >
+          <Check className="h-4 w-4 shrink-0 text-emerald-400" />
+          <span>
+            {copiedMode === "md"
+              ? "Copied! Markdown handoff copied to clipboard."
+              : "Copied! JSON payload copied to clipboard."}
+          </span>
+        </div>
+      )}
     </section>
   );
 }

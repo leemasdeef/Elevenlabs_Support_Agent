@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { TriageTicket, TriageTicketDraft } from "@triage/shared";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -141,14 +141,42 @@ describe("TriageCard", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "MD" }));
+    const mdButton = screen.getByRole("button", {
+      name: "Copy Markdown escalation handoff brief to clipboard",
+    });
+    const jsonButton = screen.getByRole("button", {
+      name: "Copy structured JSON ticket payload to clipboard",
+    });
+
+    expect(mdButton).toHaveAttribute(
+      "title",
+      "Copy Markdown escalation handoff brief to clipboard",
+    );
+    expect(mdButton).toHaveTextContent("Copy MD");
+    expect(jsonButton).toHaveAttribute(
+      "title",
+      "Copy structured JSON ticket payload to clipboard",
+    );
+    expect(jsonButton).toHaveTextContent("Copy JSON");
+
+    fireEvent.click(mdButton);
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(mdButton).toHaveTextContent("Copied!");
+    expect(screen.getByRole("status")).toHaveAttribute("aria-live", "polite");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Copied! Markdown handoff copied to clipboard.",
+    );
     const mdArg = writeText.mock.calls[0]?.[0] as string;
     expect(mdArg).toContain("## [P3] Webhook HMAC mismatch");
     expect(mdArg).toContain("- **Status:** `open`");
 
-    fireEvent.click(screen.getByRole("button", { name: "JSON" }));
+    fireEvent.click(jsonButton);
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    expect(jsonButton).toHaveTextContent("Copied!");
+    expect(mdButton).toHaveTextContent("Copy MD");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Copied! JSON payload copied to clipboard.",
+    );
     const jsonArg = JSON.parse(writeText.mock.calls[1]?.[0] as string) as {
       severity: string;
       assignedQueue: string;
@@ -157,6 +185,67 @@ describe("TriageCard", () => {
     expect(jsonArg.severity).toBe("P3");
     expect(jsonArg.assignedQueue).toBe("tse-general");
     expect(jsonArg.title).toBe("Webhook HMAC mismatch");
+  });
+
+  it("auto-dismisses the copy toast after 2000ms and resets timer on rapid re-clicks", async () => {
+    vi.useFakeTimers();
+    try {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText },
+        configurable: true,
+      });
+
+      render(
+        <StatefulTriageCard
+          initialDraft={{
+            title: "Toast timer reset test",
+            summary: "Verifies timer cleanup on rapid clicks.",
+          }}
+        />,
+      );
+
+      const mdButton = screen.getByRole("button", {
+        name: "Copy Markdown escalation handoff brief to clipboard",
+      });
+      const jsonButton = screen.getByRole("button", {
+        name: "Copy structured JSON ticket payload to clipboard",
+      });
+
+      await act(async () => {
+        fireEvent.click(mdButton);
+        await Promise.resolve();
+      });
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Copied! Markdown handoff copied to clipboard.",
+      );
+
+      act(() => {
+        vi.advanceTimersByTime(1500);
+      });
+      await act(async () => {
+        fireEvent.click(jsonButton);
+        await Promise.resolve();
+      });
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Copied! JSON payload copied to clipboard.",
+      );
+
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Copied! JSON payload copied to clipboard.",
+      );
+
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      expect(jsonButton).toHaveTextContent("Copy JSON");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("redacts secrets when copying an unsubmitted draft as Markdown or JSON", async () => {
@@ -182,7 +271,11 @@ describe("TriageCard", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "MD" }));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Copy Markdown escalation handoff brief to clipboard",
+      }),
+    );
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
     const mdArg = writeText.mock.calls[0]?.[0] as string;
     expect(mdArg).toContain("[REDACTED_API_KEY]");
@@ -191,7 +284,11 @@ describe("TriageCard", () => {
     expect(mdArg).not.toContain(rawApiKey);
     expect(mdArg).not.toContain(rawWebhookSecret);
 
-    fireEvent.click(screen.getByRole("button", { name: "JSON" }));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Copy structured JSON ticket payload to clipboard",
+      }),
+    );
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
     const jsonRaw = writeText.mock.calls[1]?.[0] as string;
     expect(jsonRaw).not.toContain(rawApiKey);
