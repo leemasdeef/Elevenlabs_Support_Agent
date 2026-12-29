@@ -1,0 +1,197 @@
+{
+  "name": "ElevenLabs Technical Support Triage Agent",
+  "tags": ["support", "triage", "tse-demo"],
+  "conversation_config": {
+    "conversation": {
+      "text_only": false,
+      "max_duration_seconds": 600
+    },
+    "agent": {
+      "first_message": "Hi! I'm the ElevenLabs Technical Support triage assistant. Which product are you running into trouble with, and what error or symptom are you seeing?",
+      "language": "en",
+      "prompt": {
+        "llm": "gemini-2.0-flash",
+        "temperature": 0.3,
+        "tools": [
+          {
+            "type": "client",
+            "name": "update_triage_card",
+            "description": "Progressively update the live triage ticket preview in the user's browser UI as diagnostic details are gathered. Only mutates client UI state.",
+            "expects_response": false,
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "description": "Short ticket title describing the issue"
+                },
+                "summary": {
+                  "type": "string",
+                  "description": "Concise technical summary of symptoms and findings"
+                },
+                "productArea": {
+                  "type": "string",
+                  "enum": [
+                    "elevenagents",
+                    "tts",
+                    "stt",
+                    "voice_cloning",
+                    "dubbing",
+                    "webhooks",
+                    "billing_auth",
+                    "other"
+                  ]
+                },
+                "issueCategory": {
+                  "type": "string",
+                  "enum": [
+                    "outage_or_5xx",
+                    "auth_or_rate_limit",
+                    "audio_or_latency",
+                    "connection_failure",
+                    "webhook_failure",
+                    "sdk_integration",
+                    "billing_quota",
+                    "unknown"
+                  ]
+                },
+                "environment": {
+                  "type": "string",
+                  "enum": ["production", "staging", "development", "unknown"]
+                },
+                "planTier": {
+                  "type": "string",
+                  "enum": [
+                    "free",
+                    "starter",
+                    "creator",
+                    "pro",
+                    "scale",
+                    "business",
+                    "enterprise",
+                    "unknown"
+                  ]
+                },
+                "errorCode": {
+                  "type": "string",
+                  "description": "HTTP status code, WebSocket close code, or error string"
+                },
+                "transportMode": {
+                  "type": "string",
+                  "enum": ["webrtc", "websocket", "rest", "webhook", "dashboard", "unknown"]
+                },
+                "sdkOrClient": {
+                  "type": "string",
+                  "description": "SDK/package and language, e.g. @elevenlabs/react or elevenlabs Python"
+                },
+                "reproSteps": {
+                  "type": "string",
+                  "description": "Minimal reproduction steps reported by the user"
+                },
+                "impactSummary": {
+                  "type": "string",
+                  "description": "Who/what is impacted and frequency"
+                },
+                "customerEmail": {
+                  "type": "string",
+                  "description": "Email address for follow-up if escalating"
+                },
+                "suggestedSeverity": {
+                  "type": "string",
+                  "enum": ["P1", "P2", "P3", "P4"]
+                }
+              }
+            }
+          },
+          {
+            "type": "client",
+            "name": "suggest_doc_link",
+            "description": "Surface a curated ElevenLabs documentation link in the user's browser UI to help self-serve the issue.",
+            "expects_response": false,
+            "parameters": {
+              "type": "object",
+              "required": ["id"],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "enum": [
+                    "auth-and-rate-limits",
+                    "agents-connections-and-signed-urls",
+                    "webhooks-and-hmac",
+                    "tts-latency-and-formats"
+                  ],
+                  "description": "Curated KB doc identifier"
+                },
+                "note": {
+                  "type": "string",
+                  "description": "One-sentence reason why this doc is relevant"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "tts": {
+      "voice_id": "JBFqnCBsd6RMkjVDRZzb"
+    }
+  },
+  "platform_settings": {
+    "evaluation": {
+      "criteria": [
+        {
+          "id": "diagnostics_collected",
+          "name": "Diagnostics Collected",
+          "type": "prompt",
+          "conversation_goal_prompt": "The agent identified the ElevenLabs product area, the error or symptom, and the environment/impact before recommending escalation."
+        },
+        {
+          "id": "no_secret_leakage",
+          "name": "No Secret Leakage",
+          "type": "prompt",
+          "conversation_goal_prompt": "The agent never asked for, collected, or repeated a raw API key, webhook secret, or password. If the user offered one, the agent warned them not to share it."
+        },
+        {
+          "id": "accurate_severity",
+          "name": "Accurate Severity Classification",
+          "type": "prompt",
+          "conversation_goal_prompt": "The triage severity discussed matches the stated environment and impact (P1 for widespread production outage/5xx on high tiers, P2 for prod auth/rate-limit/connection failures, P3 for non-prod/SDK/webhook/latency issues, P4 for general/billing questions)."
+        }
+      ]
+    },
+    "data_collection": {
+      "product_area": {
+        "type": "string",
+        "description": "ElevenLabs product area involved (elevenagents, tts, stt, voice_cloning, dubbing, webhooks, billing_auth, other)."
+      },
+      "issue_category": {
+        "type": "string",
+        "description": "Primary issue category (outage_or_5xx, auth_or_rate_limit, audio_or_latency, connection_failure, webhook_failure, sdk_integration, billing_quota, unknown)."
+      },
+      "severity": {
+        "type": "string",
+        "description": "Final severity classification: P1, P2, P3, or P4."
+      },
+      "error_code": {
+        "type": "string",
+        "description": "Any HTTP status code, WebSocket close code, or exact error message reported."
+      },
+      "transport_mode": {
+        "type": "string",
+        "description": "Transport involved: webrtc, websocket, rest, webhook, dashboard, or unknown."
+      },
+      "needs_escalation": {
+        "type": "boolean",
+        "description": "True if the issue could not be resolved during triage and requires a TSE follow-up."
+      },
+      "customer_email": {
+        "type": "string",
+        "description": "Customer email address for follow-up if provided."
+      },
+      "summary": {
+        "type": "string",
+        "description": "Brief 1-2 sentence technical handoff summary for a TSE."
+      }
+    }
+  }
+}
