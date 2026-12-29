@@ -22,6 +22,7 @@ const mockState = vi.hoisted(() => ({
   sendUserMessage: vi.fn(),
   setVolume: vi.fn(),
   fetchSignedUrl: vi.fn(),
+  fetchWebrtcToken: vi.fn(),
 }));
 
 vi.mock("@elevenlabs/react", () => ({
@@ -40,6 +41,7 @@ vi.mock("@elevenlabs/react", () => ({
 
 vi.mock("../api.js", () => ({
   fetchSignedUrl: (...args: unknown[]) => mockState.fetchSignedUrl(...args),
+  fetchWebrtcToken: (...args: unknown[]) => mockState.fetchWebrtcToken(...args),
 }));
 
 import { AgentPanel } from "./AgentPanel.js";
@@ -78,6 +80,7 @@ describe("AgentPanel", () => {
     mockState.status = "disconnected";
     mockState.lastOptions = undefined;
     mockState.fetchSignedUrl.mockResolvedValue("wss://example.test/signed");
+    mockState.fetchWebrtcToken.mockResolvedValue("rtc_token_example_123");
     mockState.startSession.mockResolvedValue(undefined);
     mockState.endSession.mockResolvedValue(undefined);
   });
@@ -167,8 +170,8 @@ describe("AgentPanel", () => {
     const { rerender, onDraftUpdate, onDocSuggested, onConversationId, onLoadScenario } =
       renderPanel();
 
-    // Switch to Voice before connecting
-    fireEvent.click(screen.getByRole("button", { name: "Voice" }));
+    // Switch to Voice · WebRTC before connecting
+    fireEvent.click(screen.getByRole("button", { name: "Voice · WebRTC" }));
     expect(mockState.lastOptions?.textOnly).toBe(false);
     expect(mockState.lastOptions?.micMuted).toBe(false);
 
@@ -205,7 +208,7 @@ describe("AgentPanel", () => {
     expect(mockState.lastOptions?.micMuted).toBe(true);
   });
 
-  it("stops all getUserMedia tracks before calling startSession in voice mode", async () => {
+  it("supports all 3 transport modes (text, voice-webrtc, voice-websocket) with exact session args and track release", async () => {
     const callOrder: string[] = [];
     const stopA = vi.fn(() => callOrder.push("track.stop.a"));
     const stopB = vi.fn(() => callOrder.push("track.stop.b"));
@@ -225,20 +228,71 @@ describe("AgentPanel", () => {
     });
 
     renderPanel();
-    fireEvent.click(screen.getByRole("button", { name: "Voice" }));
+
+    // 1. Default mode: Text (WebSocket, textOnly: true, no mic probe)
+    expect(mockState.lastOptions?.textOnly).toBe(true);
+    expect(screen.getByTestId("transport-hint")).toHaveTextContent(/saves voice minutes/i);
     fireEvent.click(screen.getByRole("button", { name: "Start Triage" }));
+    await waitFor(() => expect(mockState.startSession).toHaveBeenCalledTimes(1));
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(mockState.fetchSignedUrl).toHaveBeenCalledTimes(1);
+    expect(mockState.fetchWebrtcToken).not.toHaveBeenCalled();
+    expect(mockState.startSession).toHaveBeenLastCalledWith({
+      signedUrl: "wss://example.test/signed",
+      connectionType: "websocket",
+    });
 
-    await waitFor(() => expect(mockState.startSession).toHaveBeenCalledOnce());
+    act(() => {
+      mockState.lastOptions?.onConnect?.({ conversationId: "conv_text_1" });
+    });
+    expect(screen.getByText(/Connected \(text-only · WebSocket\)/i)).toBeInTheDocument();
 
-    expect(getUserMedia).toHaveBeenCalledWith({ audio: true });
-    expect(stopA).toHaveBeenCalledOnce();
-    expect(stopB).toHaveBeenCalledOnce();
+    // 2. Voice · WebRTC (probes/releases mic, calls fetchWebrtcToken)
+    callOrder.length = 0;
+    fireEvent.click(screen.getByRole("button", { name: "Voice · WebRTC" }));
+    expect(mockState.lastOptions?.textOnly).toBe(false);
+    expect(screen.getByTestId("transport-hint")).toHaveTextContent(/WebRTC is recommended/i);
+    fireEvent.click(screen.getByRole("button", { name: "Start Triage" }));
+    await waitFor(() => expect(mockState.startSession).toHaveBeenCalledTimes(2));
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(stopA).toHaveBeenCalledTimes(1);
+    expect(stopB).toHaveBeenCalledTimes(1);
     expect(callOrder.indexOf("track.stop.a")).toBeLessThan(
       callOrder.indexOf("startSession"),
     );
     expect(callOrder.indexOf("track.stop.b")).toBeLessThan(
       callOrder.indexOf("startSession"),
     );
+    expect(mockState.fetchWebrtcToken).toHaveBeenCalledTimes(1);
+    expect(mockState.fetchSignedUrl).toHaveBeenCalledTimes(1);
+    expect(mockState.startSession).toHaveBeenLastCalledWith({
+      conversationToken: "rtc_token_example_123",
+      connectionType: "webrtc",
+    });
+
+    act(() => {
+      mockState.lastOptions?.onConnect?.({ conversationId: "conv_rtc_1" });
+    });
+    expect(screen.getByText(/Connected \(voice · WebRTC\)/i)).toBeInTheDocument();
+
+    // 3. Voice · WS fallback (probes/releases mic, calls fetchSignedUrl)
+    fireEvent.click(screen.getByRole("button", { name: "Voice · WS" }));
+    expect(mockState.lastOptions?.textOnly).toBe(false);
+    expect(screen.getByTestId("transport-hint")).toHaveTextContent(/WebSocket fallback/i);
+    fireEvent.click(screen.getByRole("button", { name: "Start Triage" }));
+    await waitFor(() => expect(mockState.startSession).toHaveBeenCalledTimes(3));
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(mockState.fetchSignedUrl).toHaveBeenCalledTimes(2);
+    expect(mockState.fetchWebrtcToken).toHaveBeenCalledTimes(1);
+    expect(mockState.startSession).toHaveBeenLastCalledWith({
+      signedUrl: "wss://example.test/signed",
+      connectionType: "websocket",
+    });
+
+    act(() => {
+      mockState.lastOptions?.onConnect?.({ conversationId: "conv_ws_1" });
+    });
+    expect(screen.getByText(/Connected \(voice · WebSocket\)/i)).toBeInTheDocument();
   });
 
   it("deduplicates echoed text-mode user messages from onMessage within 3 seconds", () => {
