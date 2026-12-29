@@ -4,6 +4,8 @@ A full-stack portfolio demo engineered for  **TSE** roles using **ElevenAgents*
 
 > **Video Walkthrough:** [Watch the Loom demo walkthrough](https://www.loom.com/share/01b5fe645690498bba18f955927fbdf0) — covers live/preview triage, client tools, deterministic P1–P4 routing, secret redaction, JS/Python runbooks, the HMAC-SHA256 Webhook Lab, and TSE Product-Gap Insights.
 
+[![Watch the Loom demo walkthrough](https://cdn.loom.com/sessions/thumbnails/01b5fe645690498bba18f955927fbdf0-308e150bac9c4e3d-full-play.gif)](https://www.loom.com/share/01b5fe645690498bba18f955927fbdf0)
+
 The application acts as a production-minded first-line technical support triage console: it runs live **Text, Voice WebRTC, or Voice WebSocket** sessions via ElevenAgents, validates client-tool updates against strict schemas, scrubs secrets across browser and server boundaries, computes deterministic **P1–P4** severity and queue routing, persists tickets with HMAC-verified post-call webhook enrichment, surfaces curated JS/TS & Python troubleshooting runbooks, and clusters recurring ticket patterns into an **Engineering & Product Gap Digest**.
 
 > **Zero-Credit Reviewer Friendly:** Everything except live ElevenAgents audio/chat works completely offline with **zero API key required** — including preview scenarios, secret redaction, runbook viewing, the HMAC-SHA256 Webhook Lab, and the TSE Insights & Product-Gap Digest.
