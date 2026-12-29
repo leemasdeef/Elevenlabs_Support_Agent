@@ -28,6 +28,13 @@ const mockState = vi.hoisted(() => ({
 vi.mock("@elevenlabs/react", () => ({
   useConversation: (options: MockConversationOptions) => {
     mockState.lastOptions = options;
+    if (
+      options.textOnly &&
+      options.micMuted !== undefined &&
+      mockState.status === "connected"
+    ) {
+      throw new Error("setMicMuted is not supported in text conversations");
+    }
     return {
       status: mockState.status,
       isSpeaking: false,
@@ -206,6 +213,97 @@ describe("AgentPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Unmute agent audio" }));
     expect(mockState.setVolume).toHaveBeenLastCalledWith({ volume: 1 });
     expect(mockState.lastOptions?.micMuted).toBe(true);
+  });
+
+  it("passes micMuted as undefined in text mode and resets mute state on disconnect and mode switch", () => {
+    mockState.status = "disconnected";
+    const { rerender, onDraftUpdate, onDocSuggested, onConversationId, onLoadScenario } =
+      renderPanel();
+
+    // Default text mode must never pass a boolean micMuted
+    expect(mockState.lastOptions?.textOnly).toBe(true);
+    expect(mockState.lastOptions?.micMuted).toBeUndefined();
+
+    // Connecting in text mode must not throw TextConversation.setMicMuted error
+    mockState.status = "connected";
+    rerender(
+      <AgentPanel
+        apiReady={true}
+        onDraftUpdate={onDraftUpdate}
+        onDocSuggested={onDocSuggested}
+        onConversationId={onConversationId}
+        onLoadScenario={onLoadScenario}
+      />,
+    );
+    expect(mockState.lastOptions?.textOnly).toBe(true);
+    expect(mockState.lastOptions?.micMuted).toBeUndefined();
+    expect(mockState.setVolume).not.toHaveBeenCalled();
+
+    // Disconnect back to idle and switch to Voice · WebRTC
+    mockState.status = "disconnected";
+    rerender(
+      <AgentPanel
+        apiReady={true}
+        onDraftUpdate={onDraftUpdate}
+        onDocSuggested={onDocSuggested}
+        onConversationId={onConversationId}
+        onLoadScenario={onLoadScenario}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Voice · WebRTC" }));
+    expect(mockState.lastOptions?.textOnly).toBe(false);
+    expect(mockState.lastOptions?.micMuted).toBe(false);
+
+    // Mute mic in voice mode, then simulate onDisconnect -> resets micMuted & speakerMuted
+    mockState.status = "connected";
+    rerender(
+      <AgentPanel
+        apiReady={true}
+        onDraftUpdate={onDraftUpdate}
+        onDocSuggested={onDocSuggested}
+        onConversationId={onConversationId}
+        onLoadScenario={onLoadScenario}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Mute microphone" }));
+    expect(mockState.lastOptions?.micMuted).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Mute agent audio" }));
+    expect(mockState.setVolume).toHaveBeenCalledWith({ volume: 0 });
+
+    act(() => {
+      mockState.lastOptions?.onDisconnect?.();
+    });
+    expect(mockState.lastOptions?.micMuted).toBe(false);
+    expect(
+      screen.getByRole("button", { name: "Mute microphone" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Mute agent audio" }),
+    ).toBeInTheDocument();
+
+    // Mute again, disconnect, and switch transport mode -> resets mute state
+    fireEvent.click(screen.getByRole("button", { name: "Mute microphone" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mute agent audio" }));
+    expect(mockState.lastOptions?.micMuted).toBe(true);
+
+    mockState.status = "disconnected";
+    rerender(
+      <AgentPanel
+        apiReady={true}
+        onDraftUpdate={onDraftUpdate}
+        onDocSuggested={onDocSuggested}
+        onConversationId={onConversationId}
+        onLoadScenario={onLoadScenario}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Voice · WS" }));
+    expect(mockState.lastOptions?.textOnly).toBe(false);
+    expect(mockState.lastOptions?.micMuted).toBe(false);
+
+    // Switching back to Text forces micMuted: undefined
+    fireEvent.click(screen.getByRole("button", { name: "Text" }));
+    expect(mockState.lastOptions?.textOnly).toBe(true);
+    expect(mockState.lastOptions?.micMuted).toBeUndefined();
   });
 
   it("supports all 3 transport modes (text, voice-webrtc, voice-websocket) with exact session args and track release", async () => {
