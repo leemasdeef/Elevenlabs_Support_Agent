@@ -1,5 +1,6 @@
 import type {
   CreateTicketInput,
+  TicketInsights,
   TriageTicket,
   UpdateTicketInput,
 } from "@triage/shared";
@@ -10,6 +11,37 @@ export interface SessionStatus {
   apiKeyConfigured: boolean;
   agentIdConfigured: boolean;
   webhookSecretConfigured: boolean;
+}
+
+export interface DiagnosticsConfig {
+  webhookSimulatorEnabled: boolean;
+  secretMode: "configured" | "local_simulator" | "unconfigured";
+}
+
+export interface SimulateWebhookInput {
+  conversationId: string;
+  eventType: "post_call_transcription" | "call_initiation_failure";
+  callSuccessful?: "success" | "failure" | "unknown";
+  transcriptSummary?: string;
+  failureReason?: string;
+  tamperBody?: boolean;
+  wrongSecret?: boolean;
+  expiredTimestamp?: boolean;
+}
+
+export interface SimulateWebhookResult {
+  webhookStatus: 200 | 400;
+  verified: boolean;
+  secretMode: "configured" | "local_simulator";
+  signatureHeader: string;
+  rawPayload: string;
+  webhookResponse: Record<string, unknown>;
+  matchedTicket: TriageTicket | null;
+}
+
+export interface TicketInsightsResponse {
+  insights: TicketInsights;
+  markdownDigest: string;
 }
 
 export interface KbSearchResult {
@@ -149,4 +181,35 @@ export async function fetchKbDoc(id: string): Promise<KbDocFull> {
     throw new Error(data.error ?? `Failed to load runbook (${res.status})`);
   }
   return data.doc;
+}
+
+export async function fetchTicketInsights(): Promise<TicketInsightsResponse> {
+  const res = await fetch(`${BASE}/api/tickets/insights`);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch ticket insights (${res.status})`);
+  }
+  return (await res.json()) as TicketInsightsResponse;
+}
+
+export async function fetchDiagnosticsConfig(): Promise<DiagnosticsConfig> {
+  const res = await fetch(`${BASE}/api/diagnostics/config`);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch diagnostics config (${res.status})`);
+  }
+  return (await res.json()) as DiagnosticsConfig;
+}
+
+export async function simulateWebhook(
+  input: SimulateWebhookInput,
+): Promise<SimulateWebhookResult> {
+  const res = await fetch(`${BASE}/api/diagnostics/simulate-webhook`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json()) as SimulateWebhookResult & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error ?? `Webhook simulation failed (${res.status})`);
+  }
+  return data;
 }

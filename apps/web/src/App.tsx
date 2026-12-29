@@ -4,7 +4,7 @@ import {
   type TriageTicket,
   type TriageTicketDraft,
 } from "@triage/shared";
-import { Inbox, ShieldCheck } from "lucide-react";
+import { Inbox, ShieldCheck, Webhook } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
   type SessionStatus,
@@ -19,6 +19,7 @@ import {
 } from "./components/DocSuggestions.js";
 import { TicketQueueDrawer } from "./components/TicketQueueDrawer.js";
 import { TriageCard } from "./components/TriageCard.js";
+import { WebhookWorkbenchModal } from "./components/WebhookWorkbenchModal.js";
 
 export function App() {
   const [status, setStatus] = useState<SessionStatus>({
@@ -30,9 +31,21 @@ export function App() {
   const [docs, setDocs] = useState<SuggestedDocItem[]>([]);
   const [tickets, setTickets] = useState<TriageTicket[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [webhookModalOpen, setWebhookModalOpen] = useState(false);
+  const [webhookConversationId, setWebhookConversationId] = useState<
+    string | undefined
+  >(undefined);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [lastCreated, setLastCreated] = useState<TriageTicket | null>(null);
+
+  const refreshTickets = useCallback(() => {
+    void fetchTickets()
+      .then(setTickets)
+      .catch(() => {
+        // Ignore transient refresh error
+      });
+  }, []);
 
   useEffect(() => {
     void fetchSessionStatus()
@@ -40,12 +53,8 @@ export function App() {
       .catch(() => {
         // Server may still be starting
       });
-    void fetchTickets()
-      .then(setTickets)
-      .catch(() => {
-        // Ignore initial load error
-      });
-  }, []);
+    refreshTickets();
+  }, [refreshTickets]);
 
   const mergeDraft = useCallback((patch: Partial<TriageTicketDraft>) => {
     setLastCreated(null);
@@ -76,6 +85,7 @@ export function App() {
           errorCode: "HTTP 503",
           impactSummary: "All traffic impacted across live support lines.",
           sdkOrClient: "@elevenlabs/react v1.26.8",
+          conversationId: "conv_demo_p1_outage",
         });
         const doc = KB_DOC_INDEX.find(
           (item) => item.id === "agents-connections-and-signed-urls",
@@ -93,6 +103,7 @@ export function App() {
           transportMode: "webhook",
           errorCode: "HTTP 400",
           sdkOrClient: "@elevenlabs/elevenlabs-js",
+          conversationId: "conv_demo_webhook_hmac",
         });
         const doc = KB_DOC_INDEX.find((item) => item.id === "webhooks-and-hmac");
         if (doc) {
@@ -113,6 +124,7 @@ export function App() {
           transportMode: "rest",
           errorCode: "HTTP 401",
           sdkOrClient: "curl / Node fetch",
+          conversationId: "conv_demo_401_auth",
         });
         const doc = KB_DOC_INDEX.find(
           (item) => item.id === "auth-and-rate-limits",
@@ -195,8 +207,19 @@ export function App() {
             </span>
             <button
               type="button"
+              onClick={() => {
+                setWebhookConversationId(undefined);
+                setWebhookModalOpen(true);
+              }}
+              className="ml-1 flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-600/15 px-3 py-1.5 text-xs font-medium text-indigo-200 transition hover:bg-indigo-600/25"
+            >
+              <Webhook className="h-3.5 w-3.5" />
+              Webhook Lab
+            </button>
+            <button
+              type="button"
               onClick={() => setDrawerOpen(true)}
-              className="ml-1 flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800"
+              className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800"
             >
               <Inbox className="h-3.5 w-3.5" />
               Tickets ({tickets.length})
@@ -237,6 +260,35 @@ export function App() {
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         tickets={tickets}
+        onTicketUpdated={(updated) => {
+          setTickets((prev) =>
+            prev.map((item) => (item.id === updated.id ? updated : item)),
+          );
+          if (lastCreated?.id === updated.id) {
+            setLastCreated(updated);
+          }
+        }}
+        onTicketDeleted={(id) => {
+          setTickets((prev) => prev.filter((item) => item.id !== id));
+          if (lastCreated?.id === id) {
+            setLastCreated(null);
+          }
+        }}
+        onOpenWebhookForTicket={(conversationId) => {
+          setDrawerOpen(false);
+          setWebhookConversationId(conversationId);
+          setWebhookModalOpen(true);
+        }}
+      />
+
+      <WebhookWorkbenchModal
+        open={webhookModalOpen}
+        onClose={() => setWebhookModalOpen(false)}
+        tickets={tickets}
+        initialConversationId={webhookConversationId}
+        onWebhookSuccess={() => {
+          refreshTickets();
+        }}
       />
     </div>
   );
