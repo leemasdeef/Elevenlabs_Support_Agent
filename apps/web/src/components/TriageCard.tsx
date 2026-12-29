@@ -9,8 +9,17 @@ import {
   type TriageTicketDraft,
   determineSeverityAndQueue,
   formatTicketAsMarkdown,
+  redactTicketInput,
 } from "@triage/shared";
-import { Check, Clipboard, FileJson, RotateCcw, Send } from "lucide-react";
+import {
+  Check,
+  Clipboard,
+  FileJson,
+  RotateCcw,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react";
 import { useState } from "react";
 
 interface TriageCardProps {
@@ -49,6 +58,11 @@ export function TriageCard({
     errorCode: draft.errorCode,
     impactSummary: draft.impactSummary,
   });
+
+  const draftRedaction = redactTicketInput(draft);
+  const hasSeverityOverride =
+    Boolean(draft.suggestedSeverity) &&
+    draft.suggestedSeverity !== routing.severity;
 
   const checklist = [
     Boolean(draft.productArea),
@@ -140,12 +154,34 @@ export function TriageCard({
           />
         </div>
         <p className="mt-1.5 text-[11px] text-zinc-500">{routing.routingReason}</p>
+        {hasSeverityOverride && (
+          <p className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-200">
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span>
+              Agent suggested <strong>{draft.suggestedSeverity}</strong> · Server
+              rules enforce <strong>{routing.severity}</strong>
+            </span>
+          </p>
+        )}
+        {draft.conversationId && (
+          <div className="mt-2">
+            <span className="inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-950 px-2.5 py-0.5 text-[11px] text-zinc-400">
+              Session:
+              <code className="font-mono text-zinc-200">
+                {draft.conversationId}
+              </code>
+            </span>
+          </div>
+        )}
       </div>
 
       <div className="mt-4 space-y-3 text-xs">
         <div>
-          <label className="mb-1 block text-zinc-400">Title</label>
+          <label htmlFor="triage-title" className="mb-1 block text-zinc-400">
+            Title
+          </label>
           <input
+            id="triage-title"
             type="text"
             value={draft.title ?? ""}
             onChange={(e) => onChange({ title: e.target.value })}
@@ -156,8 +192,14 @@ export function TriageCard({
 
         <div className="grid grid-cols-2 gap-2.5">
           <div>
-            <label className="mb-1 block text-zinc-400">Product Area</label>
+            <label
+              htmlFor="triage-product-area"
+              className="mb-1 block text-zinc-400"
+            >
+              Product Area
+            </label>
             <select
+              id="triage-product-area"
               value={draft.productArea ?? "other"}
               onChange={(e) =>
                 onChange({ productArea: e.target.value as ProductArea })
@@ -175,8 +217,14 @@ export function TriageCard({
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-zinc-400">Category</label>
+            <label
+              htmlFor="triage-category"
+              className="mb-1 block text-zinc-400"
+            >
+              Category
+            </label>
             <select
+              id="triage-category"
               value={draft.issueCategory ?? "unknown"}
               onChange={(e) =>
                 onChange({ issueCategory: e.target.value as IssueCategory })
@@ -197,8 +245,14 @@ export function TriageCard({
 
         <div className="grid grid-cols-3 gap-2.5">
           <div>
-            <label className="mb-1 block text-zinc-400">Environment</label>
+            <label
+              htmlFor="triage-environment"
+              className="mb-1 block text-zinc-400"
+            >
+              Environment
+            </label>
             <select
+              id="triage-environment"
               value={draft.environment ?? "unknown"}
               onChange={(e) =>
                 onChange({ environment: e.target.value as Environment })
@@ -212,8 +266,14 @@ export function TriageCard({
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-zinc-400">Plan Tier</label>
+            <label
+              htmlFor="triage-plan-tier"
+              className="mb-1 block text-zinc-400"
+            >
+              Plan Tier
+            </label>
             <select
+              id="triage-plan-tier"
               value={draft.planTier ?? "unknown"}
               onChange={(e) => onChange({ planTier: e.target.value as PlanTier })}
               className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-2 text-zinc-100 focus:border-indigo-500 focus:outline-none"
@@ -229,8 +289,14 @@ export function TriageCard({
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-zinc-400">Transport</label>
+            <label
+              htmlFor="triage-transport"
+              className="mb-1 block text-zinc-400"
+            >
+              Transport
+            </label>
             <select
+              id="triage-transport"
               value={draft.transportMode ?? "unknown"}
               onChange={(e) =>
                 onChange({ transportMode: e.target.value as TransportMode })
@@ -249,8 +315,14 @@ export function TriageCard({
 
         <div className="grid grid-cols-2 gap-2.5">
           <div>
-            <label className="mb-1 block text-zinc-400">Error / Status Code</label>
+            <label
+              htmlFor="triage-error-code"
+              className="mb-1 block text-zinc-400"
+            >
+              Error / Status Code
+            </label>
             <input
+              id="triage-error-code"
               type="text"
               value={draft.errorCode ?? ""}
               onChange={(e) => onChange({ errorCode: e.target.value })}
@@ -259,8 +331,14 @@ export function TriageCard({
             />
           </div>
           <div>
-            <label className="mb-1 block text-zinc-400">Contact Email</label>
+            <label
+              htmlFor="triage-customer-email"
+              className="mb-1 block text-zinc-400"
+            >
+              Contact Email
+            </label>
             <input
+              id="triage-customer-email"
               type="email"
               value={draft.customerEmail ?? ""}
               onChange={(e) => onChange({ customerEmail: e.target.value })}
@@ -270,9 +348,47 @@ export function TriageCard({
           </div>
         </div>
 
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <label
+              htmlFor="triage-sdk-client"
+              className="mb-1 block text-zinc-400"
+            >
+              SDK / Client
+            </label>
+            <input
+              id="triage-sdk-client"
+              type="text"
+              value={draft.sdkOrClient ?? ""}
+              onChange={(e) => onChange({ sdkOrClient: e.target.value })}
+              placeholder="e.g., @elevenlabs/react v1.26.8"
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="triage-impact-summary"
+              className="mb-1 block text-zinc-400"
+            >
+              Impact Summary
+            </label>
+            <input
+              id="triage-impact-summary"
+              type="text"
+              value={draft.impactSummary ?? ""}
+              onChange={(e) => onChange({ impactSummary: e.target.value })}
+              placeholder="e.g., All live calls impacted"
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+        </div>
+
         <div>
-          <label className="mb-1 block text-zinc-400">Technical Summary</label>
+          <label htmlFor="triage-summary" className="mb-1 block text-zinc-400">
+            Technical Summary
+          </label>
           <textarea
+            id="triage-summary"
             rows={3}
             value={draft.summary ?? ""}
             onChange={(e) => onChange({ summary: e.target.value })}
@@ -281,6 +397,36 @@ export function TriageCard({
           />
         </div>
 
+        <div>
+          <label
+            htmlFor="triage-repro-steps"
+            className="mb-1 block text-zinc-400"
+          >
+            Reproduction Steps
+          </label>
+          <textarea
+            id="triage-repro-steps"
+            rows={2}
+            value={draft.reproSteps ?? ""}
+            onChange={(e) => onChange({ reproSteps: e.target.value })}
+            placeholder="1. Request signed URL... 2. Open WebRTC session..."
+            className="w-full resize-none rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
+          />
+        </div>
+
+        {draftRedaction.redactionCount > 0 && (
+          <p
+            role="alert"
+            className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-200"
+          >
+            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span>
+              Sensitive secret pattern detected in draft. It will be
+              automatically redacted on submit.
+            </span>
+          </p>
+        )}
+
         {submitError && (
           <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-200">
             {submitError}
@@ -288,13 +434,21 @@ export function TriageCard({
         )}
 
         {lastCreated && (
-          <p className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-200">
-            Saved ticket <strong>{lastCreated.id}</strong> to queue{" "}
-            <code className="rounded bg-black/30 px-1">
-              {lastCreated.assignedQueue}
-            </code>{" "}
-            ({lastCreated.severity}).
-          </p>
+          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-200">
+            <p>
+              Saved ticket <strong>{lastCreated.id}</strong> to queue{" "}
+              <code className="rounded bg-black/30 px-1">
+                {lastCreated.assignedQueue}
+              </code>{" "}
+              ({lastCreated.severity}).
+            </p>
+            {lastCreated.secretsRedacted && (
+              <span className="mt-1.5 inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-100">
+                <ShieldCheck className="h-3 w-3" />
+                Secrets automatically redacted
+              </span>
+            )}
+          </div>
         )}
 
         <div className="flex flex-wrap items-center gap-2 pt-1">

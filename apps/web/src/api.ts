@@ -1,4 +1,8 @@
-import type { CreateTicketInput, TriageTicket } from "@triage/shared";
+import type {
+  CreateTicketInput,
+  TriageTicket,
+  UpdateTicketInput,
+} from "@triage/shared";
 
 const BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "";
 
@@ -64,6 +68,42 @@ export async function submitTicket(
     throw new Error(data.error ?? `Failed to submit ticket (${res.status})`);
   }
   return data.ticket;
+}
+
+export async function updateTicket(
+  id: string,
+  patch: UpdateTicketInput,
+): Promise<TriageTicket> {
+  const res = await fetch(`${BASE}/api/tickets/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  const data = (await res.json()) as {
+    ticket?: TriageTicket;
+    error?: string;
+  };
+  if (!res.ok || !data.ticket) {
+    throw new Error(data.error ?? `Failed to update ticket (${res.status})`);
+  }
+  return data.ticket;
+}
+
+export async function deleteTicket(
+  id: string,
+): Promise<{ deleted: boolean; id: string }> {
+  const res = await fetch(`${BASE}/api/tickets/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  const data = (await res.json()) as {
+    deleted?: boolean;
+    id?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.deleted) {
+    throw new Error(data.error ?? `Failed to delete ticket (${res.status})`);
+  }
+  return { deleted: data.deleted, id: data.id ?? id };
 }
 
 export async function searchKb(query: string): Promise<KbSearchResult[]> {

@@ -3,7 +3,7 @@ import {
   type DocSuggestion,
   KB_DOC_INDEX,
   type TriageTicketDraft,
-  TriageTicketDraftSchema,
+  redactSecrets,
 } from "@triage/shared";
 import {
   AlertCircle,
@@ -13,24 +13,82 @@ import {
   MicOff,
   PhoneOff,
   Send,
+  ShieldAlert,
   Sparkles,
+  Volume2,
+  VolumeX,
+  Wrench,
 } from "lucide-react";
 import { type FormEvent, useCallback, useRef, useState } from "react";
 import { fetchSignedUrl } from "../api.js";
+import { sanitizeTriageToolParams } from "../triage-tools.js";
 
 export interface TranscriptEntry {
   id: string;
-  speaker: "user" | "agent" | "system";
+  speaker: "user" | "agent" | "system" | "tool";
   text: string;
   timestamp: string;
+  toolName?: string;
+  toolDetail?: string;
 }
+
+type PreviewScenario = "p1" | "webhook" | "security";
+
+const SCENARIO_TOOL_EVENTS: Record<
+  PreviewScenario,
+  {
+    label: string;
+    fields: string[];
+    docTitle: string;
+  }
+> = {
+  p1: {
+    label: "P1 Outage",
+    fields: [
+      "title",
+      "productArea",
+      "issueCategory",
+      "environment",
+      "planTier",
+      "errorCode",
+      "impactSummary",
+    ],
+    docTitle: "ElevenAgents Connections & Signed URLs",
+  },
+  webhook: {
+    label: "Webhook HMAC",
+    fields: [
+      "title",
+      "productArea",
+      "issueCategory",
+      "environment",
+      "planTier",
+      "errorCode",
+      "sdkOrClient",
+    ],
+    docTitle: "Post-Call Webhooks & HMAC Verification",
+  },
+  security: {
+    label: "401 Auth Triage",
+    fields: [
+      "title",
+      "productArea",
+      "issueCategory",
+      "environment",
+      "planTier",
+      "errorCode",
+      "sdkOrClient",
+    ],
+    docTitle: "Authentication, Scoped Keys & Rate Limits",
+  },
+};
 
 interface AgentPanelProps {
   apiReady: boolean;
   onDraftUpdate: (patch: Partial<TriageTicketDraft>) => void;
   onDocSuggested: (doc: DocSuggestion, note?: string) => void;
   onConversationId: (id: string) => void;
-  onLoadScenario: (scenario: "p1" | "webhook" | "security") => void;
+  onLoadScenario: (scenario: PreviewScenario) => void;
 }
 
 export function AgentPanel({
@@ -41,14 +99,25 @@ export function AgentPanel({
   onLoadScenario,
 }: AgentPanelProps) {
   const [textOnly, setTextOnly] = useState(true);
-  const [isMuted, setIsMuted] = useState(false);
+  const [micMuted, setMicMuted] = useState(false);
+  const [speakerMuted, setSpeakerMuted] = useState(false);
   const [draftMessage, setDraftMessage] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const listEndRef = useRef<HTMLDivElement | null>(null);
+  const lastSentUserMsgRef = useRef<{ text: string; timestamp: number } | null>(
+    null,
+  );
+
+  const secretCheck = redactSecrets(draftMessage);
+  const hasSecretInInput = secretCheck.redactionCount > 0;
 
   const appendEntry = useCallback(
-    (speaker: TranscriptEntry["speaker"], text: string) => {
+    (
+      speaker: TranscriptEntry["speaker"],
+      text: string,
+      extra?: Pick<TranscriptEntry, "toolName" | "toolDetail">,
+    ) => {
       setTranscript((prev) => [
         ...prev,
         {
@@ -59,10 +128,11 @@ export function AgentPanel({
             hour: "2-digit",
             minute: "2-digit",
           }),
+          ...extra,
         },
       ]);
       requestAnimationFrame(() => {
-        listEndRef.current?.scrollIntoView({ behavior: "smooth" });
+        listEndRef.current?.scrollIntoView?.({ behavior: "smooth" });
       });
     },
     [],
@@ -70,6 +140,7 @@ export function AgentPanel({
 
   const conversation = useConversation({
     textOnly,
+    micMuted,
     onConnect: ({ conversationId }) => {
       setError(null);
       if (conversationId) {
@@ -85,6 +156,16 @@ export function AgentPanel({
     },
     onMessage: (payload) => {
       const speaker = payload.source === "user" ? "user" : "agent";
+      if (speaker === "user") {
+        const last = lastSentUserMsgRef.current;
+        if (
+          last &&
+          last.text === payload.message &&
+          Date.now() - last.timestamp < 3000
+        ) {
+          return;
+        }
+      }
       appendEntry(speaker, payload.message);
     },
     onError: (message) => {
@@ -92,11 +173,21 @@ export function AgentPanel({
     },
     clientTools: {
       update_triage_card: async (params: Record<string, unknown>) => {
-        const parsed = TriageTicketDraftSchema.safeParse(params);
-        if (parsed.success) {
-          onDraftUpdate(parsed.data);
+        const { patch, acceptedFields, ignoredFields } =
+          sanitizeTriageToolParams(params);
+        if (acceptedFields.length === 0) {
+          return "No valid fields to update";
         }
-        return "Triage card updated.";
+        onDraftUpdate(patch);
+        const detail = acceptedFields.join(", ");
+        appendEntry("tool", `update_triage_card (${detail})`, {
+          toolName: "update_triage_card",
+          toolDetail: detail,
+        });
+        if (ignoredFields.length > 0) {
+          return `Updated fields: ${detail}. Ignored invalid fields: ${ignoredFields.join(", ")}.`;
+        }
+        return `Updated fields: ${detail}.`;
       },
       suggest_doc_link: async (params: { id?: string; note?: string }) => {
         const doc = KB_DOC_INDEX.find((item) => item.id === params.id);
@@ -111,8 +202,13 @@ export function AgentPanel({
             },
             params.note,
           );
+          appendEntry("tool", `suggest_doc_link (${doc.title})`, {
+            toolName: "suggest_doc_link",
+            toolDetail: doc.title,
+          });
+          return `Displayed ${doc.title}`;
         }
-        return doc ? `Displayed ${doc.title}` : "Doc ID not found";
+        return "Doc ID not found";
       },
     },
   });
@@ -124,7 +220,14 @@ export function AgentPanel({
     setError(null);
     try {
       if (!textOnly) {
-        await navigator.mediaDevices.getUserMedia({ audio: true });
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+        });
+        try {
+          // Probe microphone permission only; release tracks before SDK session starts.
+        } finally {
+          stream.getTracks().forEach((track) => track.stop());
+        }
       }
       const signedUrl = await fetchSignedUrl();
       await conversation.startSession({ signedUrl });
@@ -143,23 +246,60 @@ export function AgentPanel({
     }
   }, [conversation]);
 
-  const handleSendText = useCallback(
-    (event: FormEvent) => {
-      event.preventDefault();
-      const trimmed = draftMessage.trim();
+  const sendTextMessage = useCallback(
+    (text: string) => {
+      const trimmed = text.trim();
       if (!trimmed || !isConnected) return;
+      lastSentUserMsgRef.current = { text: trimmed, timestamp: Date.now() };
       conversation.sendUserMessage(trimmed);
       appendEntry("user", trimmed);
       setDraftMessage("");
     },
-    [appendEntry, conversation, draftMessage, isConnected],
+    [appendEntry, conversation, isConnected],
   );
 
-  const toggleMute = useCallback(() => {
-    const next = !isMuted;
-    setIsMuted(next);
-    conversation.setVolume({ volume: next ? 0 : 1 });
-  }, [conversation, isMuted]);
+  const handleSendText = useCallback(
+    (event: FormEvent) => {
+      event.preventDefault();
+      if (hasSecretInInput) return;
+      sendTextMessage(draftMessage);
+    },
+    [draftMessage, hasSecretInInput, sendTextMessage],
+  );
+
+  const handleRedactAndSend = useCallback(() => {
+    sendTextMessage(secretCheck.value);
+  }, [secretCheck.value, sendTextMessage]);
+
+  const toggleMicMute = useCallback(() => {
+    setMicMuted((prev) => !prev);
+  }, []);
+
+  const toggleSpeakerMute = useCallback(() => {
+    setSpeakerMuted((prev) => {
+      const nextSpeakerMuted = !prev;
+      conversation.setVolume({ volume: nextSpeakerMuted ? 0 : 1 });
+      return nextSpeakerMuted;
+    });
+  }, [conversation]);
+
+  const handlePreviewScenario = useCallback(
+    (scenario: PreviewScenario) => {
+      onLoadScenario(scenario);
+      const meta = SCENARIO_TOOL_EVENTS[scenario];
+      appendEntry("system", `Loaded preview scenario: ${meta.label}`);
+      const fieldsDetail = meta.fields.join(", ");
+      appendEntry("tool", `update_triage_card (${fieldsDetail})`, {
+        toolName: "update_triage_card",
+        toolDetail: fieldsDetail,
+      });
+      appendEntry("tool", `suggest_doc_link (${meta.docTitle})`, {
+        toolName: "suggest_doc_link",
+        toolDetail: meta.docTitle,
+      });
+    },
+    [appendEntry, onLoadScenario],
+  );
 
   const statusColor = isConnected
     ? "bg-emerald-500"
@@ -219,18 +359,36 @@ export function AgentPanel({
           </div>
 
           {isConnected && !textOnly && (
-            <button
-              type="button"
-              onClick={toggleMute}
-              className="rounded-lg border border-zinc-700 bg-zinc-800 p-2 text-zinc-200 transition hover:bg-zinc-700"
-              title={isMuted ? "Unmute agent audio" : "Mute agent audio"}
-            >
-              {isMuted ? (
-                <MicOff className="h-4 w-4 text-amber-400" />
-              ) : (
-                <Mic className="h-4 w-4" />
-              )}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={toggleMicMute}
+                aria-label={micMuted ? "Unmute microphone" : "Mute microphone"}
+                title={micMuted ? "Unmute microphone" : "Mute microphone"}
+                className="rounded-lg border border-zinc-700 bg-zinc-800 p-2 text-zinc-200 transition hover:bg-zinc-700"
+              >
+                {micMuted ? (
+                  <MicOff className="h-4 w-4 text-amber-400" />
+                ) : (
+                  <Mic className="h-4 w-4" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={toggleSpeakerMute}
+                aria-label={
+                  speakerMuted ? "Unmute agent audio" : "Mute agent audio"
+                }
+                title={speakerMuted ? "Unmute agent audio" : "Mute agent audio"}
+                className="rounded-lg border border-zinc-700 bg-zinc-800 p-2 text-zinc-200 transition hover:bg-zinc-700"
+              >
+                {speakerMuted ? (
+                  <VolumeX className="h-4 w-4 text-amber-400" />
+                ) : (
+                  <Volume2 className="h-4 w-4" />
+                )}
+              </button>
+            </>
           )}
 
           {isConnected ? (
@@ -301,21 +459,21 @@ export function AgentPanel({
             <div className="mt-5 flex flex-wrap justify-center gap-2">
               <button
                 type="button"
-                onClick={() => onLoadScenario("p1")}
+                onClick={() => handlePreviewScenario("p1")}
                 className="rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 py-1.5 text-xs text-zinc-200 transition hover:border-rose-500/60 hover:bg-zinc-800"
               >
                 Preview P1 Outage
               </button>
               <button
                 type="button"
-                onClick={() => onLoadScenario("webhook")}
+                onClick={() => handlePreviewScenario("webhook")}
                 className="rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 py-1.5 text-xs text-zinc-200 transition hover:border-indigo-500/60 hover:bg-zinc-800"
               >
                 Preview Webhook HMAC
               </button>
               <button
                 type="button"
-                onClick={() => onLoadScenario("security")}
+                onClick={() => handlePreviewScenario("security")}
                 className="rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 py-1.5 text-xs text-zinc-200 transition hover:border-amber-500/60 hover:bg-zinc-800"
               >
                 Preview 401 Auth Triage
@@ -330,7 +488,7 @@ export function AgentPanel({
                 className={`flex flex-col ${
                   entry.speaker === "user"
                     ? "items-end"
-                    : entry.speaker === "system"
+                    : entry.speaker === "system" || entry.speaker === "tool"
                       ? "items-center"
                       : "items-start"
                 }`}
@@ -338,6 +496,21 @@ export function AgentPanel({
                 {entry.speaker === "system" ? (
                   <span className="rounded-full border border-zinc-800 bg-zinc-950 px-3 py-1 text-[11px] text-zinc-400">
                     {entry.text}
+                  </span>
+                ) : entry.speaker === "tool" ? (
+                  <span
+                    data-testid="tool-call-chip"
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-[11px] text-indigo-200"
+                  >
+                    <Wrench className="h-3 w-3 shrink-0 text-indigo-400" />
+                    <code className="font-mono text-indigo-300">
+                      {entry.toolName ?? "tool"}
+                    </code>
+                    {entry.toolDetail && (
+                      <span className="truncate text-indigo-200/80">
+                        · {entry.toolDetail}
+                      </span>
+                    )}
                   </span>
                 ) : (
                   <div
@@ -367,6 +540,19 @@ export function AgentPanel({
         )}
       </div>
 
+      {hasSecretInInput && (
+        <div
+          role="alert"
+          className="mx-4 mb-2 flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200"
+        >
+          <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
+          <span>
+            Secret detected — raw API keys or webhook secrets should never be
+            sent to chat.
+          </span>
+        </div>
+      )}
+
       <form
         onSubmit={handleSendText}
         className="flex items-center gap-2 border-t border-zinc-800 px-4 py-3"
@@ -383,9 +569,20 @@ export function AgentPanel({
           }
           className="flex-1 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
         />
+        {hasSecretInInput ? (
+          <button
+            type="button"
+            disabled={!isConnected}
+            onClick={handleRedactAndSend}
+            className="flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2.5 text-xs font-medium text-white transition hover:bg-amber-500 disabled:opacity-40"
+          >
+            <ShieldAlert className="h-3.5 w-3.5" />
+            Redact &amp; Send
+          </button>
+        ) : null}
         <button
           type="submit"
-          disabled={!isConnected || !draftMessage.trim()}
+          disabled={!isConnected || !draftMessage.trim() || hasSecretInInput}
           className="flex items-center gap-1.5 rounded-xl bg-zinc-800 px-3.5 py-2.5 text-xs font-medium text-zinc-100 transition hover:bg-zinc-700 disabled:opacity-40"
         >
           <Send className="h-3.5 w-3.5" />
