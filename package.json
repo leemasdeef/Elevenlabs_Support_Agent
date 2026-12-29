@@ -9,18 +9,22 @@
     "node": ">=20"
   },
   "scripts": {
-    "dev": "pnpm --parallel --filter @triage/server --filter @triage/web dev",
-    "dev:server": "pnpm --filter @triage/server dev",
-    "dev:web": "pnpm --filter @triage/web dev",
+    "dev": "pnpm --filter @triage/shared build && pnpm --parallel --filter @triage/shared --filter @triage/server --filter @triage/web dev",
+    "dev:server": "pnpm --filter @triage/shared build && pnpm --filter @triage/server dev",
+    "dev:web": "pnpm --filter @triage/shared build && pnpm --filter @triage/web dev",
     "build": "pnpm -r build",
-    "typecheck": "pnpm -r typecheck",
-    "test": "vitest run",
+    "typecheck": "pnpm --filter @triage/shared build && pnpm -r typecheck",
+    "test": "pnpm --filter @triage/shared build && vitest run",
     "check:api": "tsx scripts/check-api.ts",
+    "check:docs": "tsx scripts/check-doc-links.ts",
     "agent:provision": "tsx scripts/provision-agent.ts"
   },
   "devDependencies": {
     "@elevenlabs/elevenlabs-js": "^2.82.0",
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^22.10.0",
+    "jsdom": "^31.3.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"

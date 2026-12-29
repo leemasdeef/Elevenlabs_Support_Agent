@@ -124,7 +124,9 @@
                     "auth-and-rate-limits",
                     "agents-connections-and-signed-urls",
                     "webhooks-and-hmac",
-                    "tts-latency-and-formats"
+                    "tts-latency-and-formats",
+                    "telephony-twilio-and-sip",
+                    "llm-orchestration-and-tools"
                   ],
                   "description": "Curated KB doc identifier"
                 },

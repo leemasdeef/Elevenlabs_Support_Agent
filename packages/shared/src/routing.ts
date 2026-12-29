@@ -27,6 +27,8 @@ const HIGH_TIER_PLANS = new Set<PlanTier>(["business", "enterprise", "scale"]);
 
 const SERVER_ERROR_PATTERN = /\b5\d{2}\b|outage|down|unavailable/i;
 const AUTH_OR_RATE_PATTERN = /\b(401|403|429)\b|unauthorized|rate.?limit|quota/i;
+const WIDESPREAD_IMPACT_PATTERN =
+  /\ball\s+(?:(?:live|production|prod|active|customer|voice|api|outbound|inbound)\s+){0,2}(users|traffic|calls|agents|lines|requests)\b|complete\s+outage|total\s+outage/i;
 
 export function determineSeverityAndQueue(input: RoutingInput): RoutingDecision {
   const productArea = input.productArea ?? "other";
@@ -37,24 +39,32 @@ export function determineSeverityAndQueue(input: RoutingInput): RoutingDecision 
 
   const isProd = environment === "production";
   const isHighTier = HIGH_TIER_PLANS.has(planTier);
+  const hasWidespreadImpact = WIDESPREAD_IMPACT_PATTERN.test(errorText);
   const isOutageOr5xx =
     category === "outage_or_5xx" || SERVER_ERROR_PATTERN.test(errorText);
+  const isAuthOrRateLimit =
+    category === "auth_or_rate_limit" || AUTH_OR_RATE_PATTERN.test(errorText);
 
-  if (isProd && isOutageOr5xx && (isHighTier || /all (users|traffic|calls)/i.test(errorText))) {
+  if (
+    isProd &&
+    ((isOutageOr5xx && (isHighTier || hasWidespreadImpact)) ||
+      (isHighTier &&
+        hasWidespreadImpact &&
+        (category === "connection_failure" || isAuthOrRateLimit)))
+  ) {
     return {
       severity: "P1",
       assignedQueue: "escalations-oncall",
       routingReason:
-        "Production outage or 5xx error with widespread or high-tier customer impact.",
+        isOutageOr5xx
+          ? "Production outage or 5xx error with widespread or high-tier customer impact."
+          : "High-tier customer experiencing widespread production connection, auth, or rate-limit failure.",
     };
   }
 
   if (
     isProd &&
-    (isOutageOr5xx ||
-      category === "connection_failure" ||
-      category === "auth_or_rate_limit" ||
-      AUTH_OR_RATE_PATTERN.test(errorText))
+    (isOutageOr5xx || category === "connection_failure" || isAuthOrRateLimit)
   ) {
     return {
       severity: "P2",
@@ -65,14 +75,29 @@ export function determineSeverityAndQueue(input: RoutingInput): RoutingDecision 
   }
 
   if (
+    environment === "unknown" &&
     category === "connection_failure" &&
-    (productArea === "elevenagents" || productArea === "tts" || productArea === "stt")
+    (productArea === "elevenagents" ||
+      productArea === "tts" ||
+      productArea === "stt")
   ) {
     return {
       severity: "P2",
       assignedQueue: "tse-realtime-api",
       routingReason:
-        "Real-time voice/agent connection failure routed to specialist queue.",
+        "Real-time voice/agent connection failure with unknown environment routed to specialist queue.",
+    };
+  }
+
+  if (
+    (environment === "staging" || environment === "development") &&
+    category === "connection_failure"
+  ) {
+    return {
+      severity: "P3",
+      assignedQueue: "tse-general",
+      routingReason:
+        "Non-production connection failure routed to general TSE queue.",
     };
   }
 
@@ -80,13 +105,14 @@ export function determineSeverityAndQueue(input: RoutingInput): RoutingDecision 
     category === "webhook_failure" ||
     category === "sdk_integration" ||
     category === "audio_or_latency" ||
-    category === "auth_or_rate_limit"
+    category === "auth_or_rate_limit" ||
+    isOutageOr5xx
   ) {
     return {
       severity: "P3",
       assignedQueue: "tse-general",
       routingReason:
-        "Integration, webhook, audio quality, or non-production auth issue for TSE triage.",
+        "Integration, webhook, audio quality, or non-production outage/auth issue for TSE triage.",
     };
   }
 
@@ -110,6 +136,7 @@ export function formatTicketAsMarkdown(ticket: TriageTicket): string {
     `## [${ticket.severity}] ${ticket.title}`,
     "",
     `- **Ticket ID:** \`${ticket.id}\``,
+    `- **Status:** \`${ticket.status}\``,
     `- **Queue:** \`${ticket.assignedQueue}\``,
     `- **Routing Reason:** ${ticket.routingReason}`,
     `- **Product Area:** ${ticket.productArea}`,
@@ -123,6 +150,9 @@ export function formatTicketAsMarkdown(ticket: TriageTicket): string {
     ticket.conversationId
       ? `- **Conversation ID:** \`${ticket.conversationId}\``
       : null,
+    ticket.secretsRedacted
+      ? `- **Secrets Redacted:** Yes (sensitive values were automatically scrubbed)`
+      : null,
     "",
     "### Summary",
     ticket.summary,
@@ -134,11 +164,20 @@ export function formatTicketAsMarkdown(ticket: TriageTicket): string {
   if (ticket.impactSummary) {
     lines.push("", "### Impact", ticket.impactSummary);
   }
+  if (ticket.resolutionNotes) {
+    lines.push("", "### Resolution Notes", ticket.resolutionNotes);
+  }
   if (ticket.postCallAnalysis) {
     lines.push(
       "",
       "### Post-Call Analysis",
+      ticket.postCallAnalysis.eventType
+        ? `- **Event Type:** \`${ticket.postCallAnalysis.eventType}\``
+        : null,
       `- **Call Successful:** ${ticket.postCallAnalysis.callSuccessful ?? "unknown"}`,
+      ticket.postCallAnalysis.failureReason
+        ? `- **Failure Reason:** ${ticket.postCallAnalysis.failureReason}`
+        : null,
       ticket.postCallAnalysis.transcriptSummary
         ? `- **Transcript Summary:** ${ticket.postCallAnalysis.transcriptSummary}`
         : null,

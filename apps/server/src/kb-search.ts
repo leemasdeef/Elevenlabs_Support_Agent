@@ -12,6 +12,16 @@ export interface KbSearchResult {
   snippet: string;
 }
 
+export interface KbDocFull {
+  id: string;
+  title: string;
+  url: string;
+  category?: string;
+  summary: string;
+  keywords: string[];
+  content: string;
+}
+
 function findKbDir(): string {
   const candidates = [
     resolve(process.cwd(), "agent/kb"),
@@ -23,6 +33,63 @@ function findKbDir(): string {
   return candidates[0]!;
 }
 
+function stripMarkdownLine(line: string): string {
+  return line
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^(?:[-*+]|\d+\.)\s+/, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractSnippet(
+  content: string,
+  tokens: string[],
+  fallback: string,
+  maxLength = 220,
+): string {
+  if (!content || tokens.length === 0) return fallback;
+
+  const lines = content.split(/\r?\n/);
+  let inFence = false;
+  let bestLine = "";
+  let bestScore = 0;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith("```")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!trimmed || trimmed.startsWith("Official Docs:")) continue;
+
+    const clean = stripMarkdownLine(trimmed);
+    if (!clean) continue;
+
+    const lower = clean.toLowerCase();
+    let score = 0;
+    for (const token of tokens) {
+      if (lower.includes(token)) {
+        score += token.length >= 4 ? 2 : 1;
+      }
+    }
+    if (score === 0) continue;
+
+    // Prefer prose lines over raw code lines and body lines over pure H1 titles.
+    if (!inFence) score += 0.75;
+    if (!trimmed.startsWith("# ")) score += 0.5;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestLine = clean;
+    }
+  }
+
+  if (!bestLine) return fallback;
+  if (bestLine.length <= maxLength) return bestLine;
+  return `${bestLine.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
 export class KbSearchIndex {
   private readonly docs: Array<{ meta: KbDocMeta; content: string }> = [];
 
@@ -32,6 +99,20 @@ export class KbSearchIndex {
       const content = existsSync(fullPath) ? readFileSync(fullPath, "utf8") : "";
       this.docs.push({ meta, content });
     }
+  }
+
+  getById(id: string): KbDocFull | null {
+    const entry = this.docs.find(({ meta }) => meta.id === id);
+    if (!entry) return null;
+    return {
+      id: entry.meta.id,
+      title: entry.meta.title,
+      url: entry.meta.url,
+      category: entry.meta.category,
+      summary: entry.meta.summary,
+      keywords: [...entry.meta.keywords],
+      content: entry.content,
+    };
   }
 
   search(query: string, limit = 3): KbSearchResult[] {
@@ -72,7 +153,7 @@ export class KbSearchIndex {
           category: meta.category,
           summary: meta.summary,
           score,
-          snippet: meta.summary,
+          snippet: extractSnippet(content, tokens, meta.summary),
         };
       })
       .filter((item) => item.score > 0)

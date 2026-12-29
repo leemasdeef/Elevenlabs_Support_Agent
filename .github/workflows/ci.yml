@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - v0.1
+  pull_request:
+
+jobs:
+  verify:
+    name: Typecheck, Test, Build & Smoke Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Run test suite
+        run: pnpm test
+
+      - name: Build packages and apps
+        run: pnpm build
+
+      - name: Verify zero compiled test artifacts in dist/
+        run: test -z "$(find packages/shared/dist apps/server/dist -name '*.test.*')"
+
+      - name: Validate agent provisioning dry-run (offline)
+        run: |
+          pnpm --silent agent:provision --dry-run > /dev/null
+          pnpm --silent agent:provision --dry-run --sync-kb > /dev/null
+
+      - name: Compiled production boot & safety-gate smoke check
+        run: |
+          set -euo pipefail
+          STORE_PATH="/tmp/ci-smoke.json"
+          rm -f "$STORE_PATH"
+          PORT=39899 NODE_ENV=production ELEVENLABS_WEBHOOK_SECRET="" ENABLE_WEBHOOK_SIMULATOR="" TICKETS_STORE_PATH="$STORE_PATH" node apps/server/dist/index.js > /tmp/ci-smoke-server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true; rm -f "$STORE_PATH" /tmp/ci-smoke-server.log' EXIT
+
+          HEALTH_OK=0
+          for _ in $(seq 1 30); do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:39899/api/health || true)
+            if [ "$STATUS" = "200" ]; then
+              HEALTH_OK=1
+              break
+            fi
+            sleep 0.25
+          done
+          if [ "$HEALTH_OK" != "1" ]; then
+            echo "Server failed to become healthy on /api/health"
+            cat /tmp/ci-smoke-server.log
+            exit 1
+          fi
+
+          SIM_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:39899/api/diagnostics/simulate-webhook -H "Content-Type: application/json" -d '{"conversationId":"conv_ci_smoke"}')
+          echo "POST /api/diagnostics/simulate-webhook -> $SIM_STATUS"
+          test "$SIM_STATUS" = "403"
+
+          WEBHOOK_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:39899/api/webhooks/post-call -H "Content-Type: application/json" -d '{}')
+          echo "POST /api/webhooks/post-call (no secret) -> $WEBHOOK_STATUS"
+          test "$WEBHOOK_STATUS" = "503"
