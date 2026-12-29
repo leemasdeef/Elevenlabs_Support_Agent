@@ -1,0 +1,27 @@
+{
+  "name": "elevenlabs-support-agent",
+  "private": true,
+  "version": "0.1.0",
+  "description": "ElevenAgents Technical Support Triage Agent demo built with pnpm and TypeScript",
+  "type": "module",
+  "packageManager": "pnpm@12.31.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @triage/server --filter @triage/web dev",
+    "dev:server": "pnpm --filter @triage/server dev",
+    "dev:web": "pnpm --filter @triage/web dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "check:api": "tsx scripts/check-api.ts",
+    "agent:provision": "tsx scripts/provision-agent.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
