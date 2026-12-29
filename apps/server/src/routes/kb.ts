@@ -10,5 +10,14 @@ export function createKbRouter(kb: KbSearchIndex): Router {
     res.json({ query, results });
   });
 
+  router.get("/:id", (req, res) => {
+    const doc = kb.getById(req.params.id);
+    if (!doc) {
+      res.status(404).json({ error: "Runbook not found" });
+      return;
+    }
+    res.json({ doc });
+  });
+
   return router;
 }

@@ -35,10 +35,13 @@ function signWebhookPayload(
 function makeRealWebhookService(
   getSignedUrlImpl: ElevenLabsService["getSignedUrl"] = async () =>
     "wss://api.elevenlabs.io/v1/convai/conversation?signed=true",
+  getWebrtcTokenImpl: ElevenLabsService["getWebrtcToken"] = async () =>
+    "rtc_token_test_abc123",
 ): ElevenLabsService {
   const realService = createElevenLabsService("sk_test_dummy");
   return {
     getSignedUrl: getSignedUrlImpl,
+    getWebrtcToken: getWebrtcTokenImpl,
     constructWebhookEvent: realService.constructWebhookEvent,
   };
 }
@@ -129,6 +132,46 @@ describe("Triage API server", () => {
     expect(body.error).toBe("Failed to initialize ElevenLabs session");
     expect(body.requestId).toMatch(/^[a-f0-9]{8}$/);
     expect(JSON.stringify(body)).not.toContain("internal_host_10.0.0.5");
+    expect(errorSpy).toHaveBeenCalledOnce();
+  });
+
+  it("mints WebRTC conversation tokens and sanitizes upstream errors", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const dir = createTempDir();
+    const { server, baseUrl } = await startServer(makeRealWebhookService(), dir);
+    servers.push(server);
+
+    const res = await fetch(`${baseUrl}/api/session/webrtc-token`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { token: string };
+    expect(body.token).toBe("rtc_token_test_abc123");
+
+    const dirMissing = createTempDir();
+    const unconfigured = await startServer(makeRealWebhookService(), dirMissing, {
+      ELEVENLABS_API_KEY: "your_api_key_here",
+    });
+    servers.push(unconfigured.server);
+    expect(
+      (await fetch(`${unconfigured.baseUrl}/api/session/webrtc-token`)).status,
+    ).toBe(503);
+
+    const dirFail = createTempDir();
+    const failing = await startServer(
+      makeRealWebhookService(undefined, async () => {
+        throw new Error("Sensitive WebRTC secret stack: internal_rtc_10.9.9.9");
+      }),
+      dirFail,
+    );
+    servers.push(failing.server);
+    const failRes = await fetch(`${failing.baseUrl}/api/session/webrtc-token`);
+    expect(failRes.status).toBe(502);
+    const failBody = (await failRes.json()) as {
+      error: string;
+      requestId: string;
+    };
+    expect(failBody.error).toBe("Failed to initialize ElevenLabs session");
+    expect(failBody.requestId).toMatch(/^[a-f0-9]{8}$/);
+    expect(JSON.stringify(failBody)).not.toContain("internal_rtc_10.9.9.9");
     expect(errorSpy).toHaveBeenCalledOnce();
   });
 
@@ -596,8 +639,8 @@ describe("Triage API server", () => {
     servers.push(server);
 
     expect((await fetch(`${baseUrl}/api/session/signed-url`)).status).toBe(200);
-    expect((await fetch(`${baseUrl}/api/session/signed-url`)).status).toBe(200);
-    const limitedSession = await fetch(`${baseUrl}/api/session/signed-url`);
+    expect((await fetch(`${baseUrl}/api/session/webrtc-token`)).status).toBe(200);
+    const limitedSession = await fetch(`${baseUrl}/api/session/webrtc-token`);
     expect(limitedSession.status).toBe(429);
     expect(Number(limitedSession.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
 
@@ -646,15 +689,46 @@ describe("Triage API server", () => {
     expect(noOrigin.status).toBe(200);
   });
 
-  it("ranks curated KB docs for troubleshooting queries", async () => {
+  it("ranks curated KB docs with real markdown excerpts and serves GET /api/kb/:id", async () => {
     const dir = createTempDir();
     const { server, baseUrl } = await startServer(makeRealWebhookService(), dir);
     servers.push(server);
 
-    const res = await fetch(`${baseUrl}/api/kb/search?q=hmac+signature+raw+body`);
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { results: Array<{ id: string }> };
-    expect(body.results[0]?.id).toBe("webhooks-and-hmac");
+    const hmacRes = await fetch(`${baseUrl}/api/kb/search?q=hmac+signature+raw+body`);
+    expect(hmacRes.status).toBe(200);
+    const hmacBody = (await hmacRes.json()) as {
+      results: Array<{ id: string; summary: string; snippet: string }>;
+    };
+    expect(hmacBody.results[0]?.id).toBe("webhooks-and-hmac");
+
+    const sipRes = await fetch(`${baseUrl}/api/kb/search?q=twilio+ulaw+sip`);
+    expect(sipRes.status).toBe(200);
+    const sipBody = (await sipRes.json()) as {
+      results: Array<{ id: string; summary: string; snippet: string }>;
+    };
+    expect(sipBody.results[0]?.id).toBe("telephony-twilio-and-sip");
+    expect(sipBody.results[0]?.snippet).not.toBe(sipBody.results[0]?.summary);
+    expect(sipBody.results[0]?.snippet.toLowerCase()).toMatch(/ulaw|twilio|sip/);
+
+    const llmRes = await fetch(`${baseUrl}/api/kb/search?q=custom+llm+tool+schema`);
+    expect(llmRes.status).toBe(200);
+    const llmBody = (await llmRes.json()) as {
+      results: Array<{ id: string; summary: string; snippet: string }>;
+    };
+    expect(llmBody.results[0]?.id).toBe("llm-orchestration-and-tools");
+
+    const docRes = await fetch(`${baseUrl}/api/kb/telephony-twilio-and-sip`);
+    expect(docRes.status).toBe(200);
+    const docBody = (await docRes.json()) as {
+      doc: { id: string; title: string; content: string; keywords: string[] };
+    };
+    expect(docBody.doc.id).toBe("telephony-twilio-and-sip");
+    expect(docBody.doc.content).toContain("```javascript");
+    expect(docBody.doc.content).toContain("```python");
+
+    const missingRes = await fetch(`${baseUrl}/api/kb/does-not-exist`);
+    expect(missingRes.status).toBe(404);
+    expect(await missingRes.json()).toEqual({ error: "Runbook not found" });
   });
 });
 
@@ -870,6 +944,7 @@ describe("KB and agent-config contract", () => {
     const enumIds = suggestTool?.parameters?.properties?.id?.enum ?? [];
     const indexIds = KB_DOC_INDEX.map((doc) => doc.id);
 
+    expect(KB_DOC_INDEX).toHaveLength(6);
     expect([...enumIds].sort()).toEqual([...indexIds].sort());
 
     for (const doc of KB_DOC_INDEX) {
