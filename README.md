@@ -1,6 +1,6 @@
 # TSE Support Triage Agent
 
-A full-stack portfolio demo engineered for the **TSE** roles using **ElevenAgents**, **TypeScript**, **React**, **Express**, and **`pnpm`**.
+A full-stack portfolio demo engineered for  **TSE** roles using **ElevenAgents**, **TypeScript**, **React**, **Express**, and **`pnpm`**.
 
 > **Video Walkthrough:** [Watch the Loom demo walkthrough](https://www.loom.com/share/01b5fe645690498bba18f955927fbdf0) — covers live/preview triage, client tools, deterministic P1–P4 routing, secret redaction, JS/Python runbooks, the HMAC-SHA256 Webhook Lab, and TSE Product-Gap Insights.
 
