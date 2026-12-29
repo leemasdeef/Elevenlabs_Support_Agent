@@ -1,27 +1,67 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHmac } from "node:crypto";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { KB_DOC_INDEX, type TriageTicket } from "@triage/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.js";
-import type { ElevenLabsService } from "./elevenlabs.js";
+import { type AppEnv, parseDotEnv } from "./env.js";
+import {
+  type ElevenLabsService,
+  createElevenLabsService,
+} from "./elevenlabs.js";
 import { KbSearchIndex } from "./kb-search.js";
 import { TicketStore } from "./tickets-store.js";
+
+function signWebhookPayload(
+  rawBody: string,
+  secret: string,
+  timestampSec: number = Math.floor(Date.now() / 1000),
+): string {
+  const digest = createHmac("sha256", secret)
+    .update(`${timestampSec}.${rawBody}`)
+    .digest("hex");
+  return `t=${timestampSec},v0=${digest}`;
+}
+
+function makeRealWebhookService(
+  getSignedUrlImpl: ElevenLabsService["getSignedUrl"] = async () =>
+    "wss://api.elevenlabs.io/v1/convai/conversation?signed=true",
+): ElevenLabsService {
+  const realService = createElevenLabsService("sk_test_dummy");
+  return {
+    getSignedUrl: getSignedUrlImpl,
+    constructWebhookEvent: realService.constructWebhookEvent,
+  };
+}
 
 function startServer(
   elevenlabs: ElevenLabsService,
   tempDir: string,
-  webhookSecret = "whsec_test_secret",
-): Promise<{ server: Server; baseUrl: string }> {
-  const store = new TicketStore(join(tempDir, "tickets.json"));
+  envOverrides: Partial<AppEnv> = {},
+): Promise<{ server: Server; baseUrl: string; storePath: string; store: TicketStore }> {
+  const storePath = join(tempDir, "tickets.json");
+  const store = new TicketStore(storePath);
   const kb = new KbSearchIndex(resolve(process.cwd(), "agent/kb"));
   const app = createApp({
     env: {
       PORT: 0,
       ELEVENLABS_API_KEY: "sk_test_key",
       ELEVENLABS_AGENT_ID: "agent_test_123",
-      ELEVENLABS_WEBHOOK_SECRET: webhookSecret,
-      TICKETS_STORE_PATH: join(tempDir, "tickets.json"),
+      ELEVENLABS_WEBHOOK_SECRET: "whsec_test_secret",
+      TICKETS_STORE_PATH: storePath,
+      CORS_ORIGINS: "http://localhost:5173,https://triage.example.com",
+      RATE_LIMIT_SESSION_MAX: 10,
+      RATE_LIMIT_TICKETS_MAX: 30,
+      ...envOverrides,
     },
     elevenlabs,
     store,
@@ -32,7 +72,12 @@ function startServer(
     const server = app.listen(0, "127.0.0.1", () => {
       const addr = server.address();
       if (addr && typeof addr === "object") {
-        resolvePromise({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
+        resolvePromise({
+          server,
+          baseUrl: `http://127.0.0.1:${addr.port}`,
+          storePath,
+          store,
+        });
       }
     });
   });
@@ -42,7 +87,14 @@ describe("Triage API server", () => {
   const cleanupDirs: string[] = [];
   const servers: Server[] = [];
 
+  const createTempDir = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), "triage-test-"));
+    cleanupDirs.push(dir);
+    return dir;
+  };
+
   afterEach(async () => {
+    vi.restoreAllMocks();
     for (const server of servers.splice(0)) {
       await new Promise<void>((res) => server.close(() => res()));
     }
@@ -51,23 +103,9 @@ describe("Triage API server", () => {
     }
   });
 
-  const makeMockService = (overrides: Partial<ElevenLabsService> = {}): ElevenLabsService => ({
-    async getSignedUrl() {
-      return "wss://api.elevenlabs.io/v1/convai/conversation?signed=true";
-    },
-    async constructWebhookEvent(rawBody, signature, secret) {
-      if (secret !== "whsec_test_secret" || signature !== "valid_sig") {
-        throw new Error("Invalid signature");
-      }
-      return JSON.parse(rawBody) as unknown;
-    },
-    ...overrides,
-  });
-
   it("mints signed URLs via server-side ElevenLabs service", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "triage-test-"));
-    cleanupDirs.push(dir);
-    const { server, baseUrl } = await startServer(makeMockService(), dir);
+    const dir = createTempDir();
+    const { server, baseUrl } = await startServer(makeRealWebhookService(), dir);
     servers.push(server);
 
     const res = await fetch(`${baseUrl}/api/session/signed-url`);
@@ -76,10 +114,27 @@ describe("Triage API server", () => {
     expect(body.signedUrl).toContain("wss://api.elevenlabs.io");
   });
 
+  it("sanitizes upstream signed-url errors with a requestId", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const dir = createTempDir();
+    const failingService = makeRealWebhookService(async () => {
+      throw new Error("Sensitive upstream SDK stack detail: internal_host_10.0.0.5");
+    });
+    const { server, baseUrl } = await startServer(failingService, dir);
+    servers.push(server);
+
+    const res = await fetch(`${baseUrl}/api/session/signed-url`);
+    expect(res.status).toBe(502);
+    const body = (await res.json()) as { error: string; requestId: string };
+    expect(body.error).toBe("Failed to initialize ElevenLabs session");
+    expect(body.requestId).toMatch(/^[a-f0-9]{8}$/);
+    expect(JSON.stringify(body)).not.toContain("internal_host_10.0.0.5");
+    expect(errorSpy).toHaveBeenCalledOnce();
+  });
+
   it("creates, routes, persists, and lists tickets", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "triage-test-"));
-    cleanupDirs.push(dir);
-    const { server, baseUrl } = await startServer(makeMockService(), dir);
+    const dir = createTempDir();
+    const { server, baseUrl } = await startServer(makeRealWebhookService(), dir);
     servers.push(server);
 
     const createRes = await fetch(`${baseUrl}/api/tickets`, {
@@ -101,9 +156,11 @@ describe("Triage API server", () => {
     expect(createRes.status).toBe(201);
     const created = (await createRes.json()) as {
       ticket: { id: string; severity: string; assignedQueue: string };
+      redactionApplied: { count: number; patterns: string[] };
     };
     expect(created.ticket.severity).toBe("P1");
     expect(created.ticket.assignedQueue).toBe("escalations-oncall");
+    expect(created.redactionApplied).toEqual({ count: 0, patterns: [] });
 
     const listRes = await fetch(`${baseUrl}/api/tickets`);
     const listBody = (await listRes.json()) as { tickets: Array<{ id: string }> };
@@ -111,10 +168,58 @@ describe("Triage API server", () => {
     expect(listBody.tickets[0]?.id).toBe(created.ticket.id);
   });
 
-  it("rejects webhooks without valid signature and attaches analysis when valid", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "triage-test-"));
-    cleanupDirs.push(dir);
-    const { server, baseUrl } = await startServer(makeMockService(), dir);
+  it("redacts secrets end-to-end on POST /api/tickets and never persists raw secrets", async () => {
+    const dir = createTempDir();
+    const { server, baseUrl, storePath } = await startServer(
+      makeRealWebhookService(),
+      dir,
+    );
+    servers.push(server);
+
+    const rawApiKey = "sk_live_1234567890abcdefghij";
+    const rawWebhookSecret = "whsec_super_secret_999";
+
+    const createRes = await fetch(`${baseUrl}/api/tickets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "401 errors with pasted key",
+        summary: `Using ${rawApiKey} and webhook ${rawWebhookSecret} caused failures.`,
+        productArea: "billing_auth",
+        issueCategory: "auth_or_rate_limit",
+        environment: "staging",
+      }),
+    });
+
+    expect(createRes.status).toBe(201);
+    const body = (await createRes.json()) as {
+      ticket: TriageTicket;
+      redactionApplied: { count: number; patterns: string[] };
+    };
+    expect(body.ticket.secretsRedacted).toBe(true);
+    expect(body.ticket.summary).toContain("[REDACTED_API_KEY]");
+    expect(body.ticket.summary).toContain("[REDACTED_WEBHOOK_SECRET]");
+    expect(body.ticket.summary).not.toContain(rawApiKey);
+    expect(body.ticket.summary).not.toContain(rawWebhookSecret);
+    expect(body.redactionApplied.count).toBe(2);
+    expect(body.redactionApplied.patterns).toEqual([
+      "elevenlabs_api_key",
+      "webhook_secret",
+    ]);
+
+    const diskContents = readFileSync(storePath, "utf8");
+    expect(diskContents).toContain("[REDACTED_API_KEY]");
+    expect(diskContents).toContain("[REDACTED_WEBHOOK_SECRET]");
+    expect(diskContents).not.toContain(rawApiKey);
+    expect(diskContents).not.toContain(rawWebhookSecret);
+  });
+
+  it("verifies real HMAC-SHA256 webhook signatures and rejects invalid/tampered/expired requests", async () => {
+    const dir = createTempDir();
+    const webhookSecret = "whsec_real_hmac_secret";
+    const { server, baseUrl } = await startServer(makeRealWebhookService(), dir, {
+      ELEVENLABS_WEBHOOK_SECRET: webhookSecret,
+    });
     servers.push(server);
 
     const ticketRes = await fetch(`${baseUrl}/api/tickets`, {
@@ -131,73 +236,448 @@ describe("Triage API server", () => {
     });
     const { ticket } = (await ticketRes.json()) as { ticket: { id: string } };
 
+    const rawPayload = JSON.stringify({
+      type: "post_call_transcription",
+      data: {
+        conversation_id: "conv_webhook_42",
+        analysis: {
+          call_successful: "success",
+          transcript_summary: "Resolved by advising raw body parsing.",
+          data_collection_results: {
+            severity: { value: "P3" },
+          },
+          evaluation_criteria_results: {
+            no_secret_leakage: {
+              criteria_id: "no_secret_leakage",
+              result: "success",
+              rationale: "Agent did not request raw keys.",
+            },
+          },
+        },
+      },
+    });
+
     // Missing header -> 400
     const missingSigRes = await fetch(`${baseUrl}/api/webhooks/post-call`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ type: "post_call_transcription" }),
+      body: rawPayload,
     });
     expect(missingSigRes.status).toBe(400);
 
-    // Bad signature -> 400
-    const badSigRes = await fetch(`${baseUrl}/api/webhooks/post-call`, {
+    // Tampered raw body whitespace -> 400
+    const validSigForOriginal = signWebhookPayload(rawPayload, webhookSecret);
+    const tamperedRes = await fetch(`${baseUrl}/api/webhooks/post-call`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "ElevenLabs-Signature": "bad_sig",
+        "ElevenLabs-Signature": validSigForOriginal,
       },
-      body: JSON.stringify({ type: "post_call_transcription" }),
+      body: `${rawPayload} `,
     });
-    expect(badSigRes.status).toBe(400);
+    expect(tamperedRes.status).toBe(400);
+
+    // Wrong secret -> 400
+    const wrongSecretSig = signWebhookPayload(rawPayload, "whsec_wrong_secret");
+    const wrongSecretRes = await fetch(`${baseUrl}/api/webhooks/post-call`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "ElevenLabs-Signature": wrongSecretSig,
+      },
+      body: rawPayload,
+    });
+    expect(wrongSecretRes.status).toBe(400);
+
+    // Expired timestamp (31 minutes ago) -> 400
+    const expiredTs = Math.floor(Date.now() / 1000) - 31 * 60;
+    const expiredSig = signWebhookPayload(rawPayload, webhookSecret, expiredTs);
+    const expiredRes = await fetch(`${baseUrl}/api/webhooks/post-call`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "ElevenLabs-Signature": expiredSig,
+      },
+      body: rawPayload,
+    });
+    expect(expiredRes.status).toBe(400);
 
     // Valid signature -> 200 and enriches matching ticket
     const validRes = await fetch(`${baseUrl}/api/webhooks/post-call`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "ElevenLabs-Signature": "valid_sig",
+        "ElevenLabs-Signature": validSigForOriginal,
       },
-      body: JSON.stringify({
-        type: "post_call_transcription",
-        data: {
-          conversation_id: "conv_webhook_42",
-          analysis: {
-            call_successful: "success",
-            transcript_summary: "Resolved by advising raw body parsing.",
-            data_collection_results: {
-              severity: { value: "P3" },
-            },
-            evaluation_criteria_results: {
-              no_secret_leakage: {
-                criteria_id: "no_secret_leakage",
-                result: "success",
-                rationale: "Agent did not request raw keys.",
-              },
-            },
-          },
-        },
-      }),
+      body: rawPayload,
     });
     expect(validRes.status).toBe(200);
-    const validBody = (await validRes.json()) as { matchedTicketId: string | null };
-    expect(validBody.matchedTicketId).toBe(ticket.id);
+    const validBody = (await validRes.json()) as {
+      received: boolean;
+      type: string;
+      matchedTicketId: string | null;
+      buffered: boolean;
+    };
+    expect(validBody).toEqual({
+      received: true,
+      type: "post_call_transcription",
+      matchedTicketId: ticket.id,
+      buffered: false,
+    });
 
     const listRes = await fetch(`${baseUrl}/api/tickets`);
-    const listBody = (await listRes.json()) as {
-      tickets: Array<{ postCallAnalysis?: { callSuccessful?: string } }>;
-    };
+    const listBody = (await listRes.json()) as { tickets: TriageTicket[] };
     expect(listBody.tickets[0]?.postCallAnalysis?.callSuccessful).toBe("success");
+    expect(listBody.tickets[0]?.postCallAnalysis?.eventType).toBe(
+      "post_call_transcription",
+    );
+  });
+
+  it("buffers out-of-order post-call webhooks and auto-attaches on ticket creation", async () => {
+    const dir = createTempDir();
+    const webhookSecret = "whsec_out_of_order";
+    const { server, baseUrl, store } = await startServer(
+      makeRealWebhookService(),
+      dir,
+      { ELEVENLABS_WEBHOOK_SECRET: webhookSecret },
+    );
+    servers.push(server);
+
+    const rawPayload = JSON.stringify({
+      type: "post_call_transcription",
+      data: {
+        conversation_id: "conv_early_webhook",
+        analysis: {
+          call_successful: "success",
+          transcript_summary: "Arrived before ticket submission.",
+        },
+      },
+    });
+    const sig = signWebhookPayload(rawPayload, webhookSecret);
+
+    const webhookRes = await fetch(`${baseUrl}/api/webhooks/post-call`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "ElevenLabs-Signature": sig,
+      },
+      body: rawPayload,
+    });
+    expect(webhookRes.status).toBe(200);
+    const webhookBody = (await webhookRes.json()) as {
+      matchedTicketId: string | null;
+      buffered: boolean;
+    };
+    expect(webhookBody.matchedTicketId).toBeNull();
+    expect(webhookBody.buffered).toBe(true);
+    expect(store.pendingCount()).toBe(1);
+
+    const ticketRes = await fetch(`${baseUrl}/api/tickets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Ticket created after webhook",
+        summary: "Customer submitted form after the voice call ended.",
+        conversationId: "conv_early_webhook",
+      }),
+    });
+    expect(ticketRes.status).toBe(201);
+    const { ticket } = (await ticketRes.json()) as { ticket: TriageTicket };
+    expect(ticket.postCallAnalysis?.transcriptSummary).toBe(
+      "Arrived before ticket submission.",
+    );
+    expect(store.pendingCount()).toBe(0);
+  });
+
+  it("handles call_initiation_failure webhooks with real HMAC signature", async () => {
+    const dir = createTempDir();
+    const webhookSecret = "whsec_call_fail";
+    const { server, baseUrl } = await startServer(makeRealWebhookService(), dir, {
+      ELEVENLABS_WEBHOOK_SECRET: webhookSecret,
+    });
+    servers.push(server);
+
+    const ticketRes = await fetch(`${baseUrl}/api/tickets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Outbound call failed to connect",
+        summary: "Voice agent call failed before ringing the user.",
+        productArea: "elevenagents",
+        issueCategory: "connection_failure",
+        environment: "production",
+        conversationId: "conv_init_fail_1",
+      }),
+    });
+    const { ticket } = (await ticketRes.json()) as { ticket: TriageTicket };
+
+    const rawPayload = JSON.stringify({
+      type: "call_initiation_failure",
+      data: {
+        conversation_id: "conv_init_fail_1",
+        failure_reason: "busy_or_no_answer",
+      },
+    });
+    const sig = signWebhookPayload(rawPayload, webhookSecret);
+
+    const res = await fetch(`${baseUrl}/api/webhooks/post-call`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "ElevenLabs-Signature": sig,
+      },
+      body: rawPayload,
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      received: boolean;
+      type: string;
+      matchedTicketId: string | null;
+      buffered: boolean;
+    };
+    expect(body).toEqual({
+      received: true,
+      type: "call_initiation_failure",
+      matchedTicketId: ticket.id,
+      buffered: false,
+    });
+
+    const listRes = await fetch(`${baseUrl}/api/tickets`);
+    const listBody = (await listRes.json()) as { tickets: TriageTicket[] };
+    expect(listBody.tickets[0]?.postCallAnalysis?.eventType).toBe(
+      "call_initiation_failure",
+    );
+    expect(listBody.tickets[0]?.postCallAnalysis?.failureReason).toBe(
+      "busy_or_no_answer",
+    );
+    expect(listBody.tickets[0]?.postCallAnalysis?.callSuccessful).toBe("failure");
+  });
+
+  it("enforces rate limits with 429 and Retry-After header", async () => {
+    const dir = createTempDir();
+    const { server, baseUrl } = await startServer(makeRealWebhookService(), dir, {
+      RATE_LIMIT_SESSION_MAX: 2,
+      RATE_LIMIT_TICKETS_MAX: 1,
+    });
+    servers.push(server);
+
+    expect((await fetch(`${baseUrl}/api/session/signed-url`)).status).toBe(200);
+    expect((await fetch(`${baseUrl}/api/session/signed-url`)).status).toBe(200);
+    const limitedSession = await fetch(`${baseUrl}/api/session/signed-url`);
+    expect(limitedSession.status).toBe(429);
+    expect(Number(limitedSession.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+
+    const validTicketPayload = JSON.stringify({
+      title: "First allowed ticket",
+      summary: "This ticket request should succeed under rate limit.",
+    });
+    const firstTicket = await fetch(`${baseUrl}/api/tickets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: validTicketPayload,
+    });
+    expect(firstTicket.status).toBe(201);
+
+    const limitedTicket = await fetch(`${baseUrl}/api/tickets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: validTicketPayload,
+    });
+    expect(limitedTicket.status).toBe(429);
+    expect(Number(limitedTicket.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+  });
+
+  it("allows configured CORS origins and blocks disallowed browser origins", async () => {
+    const dir = createTempDir();
+    const { server, baseUrl } = await startServer(makeRealWebhookService(), dir, {
+      CORS_ORIGINS: "http://localhost:5173,https://triage.example.com",
+    });
+    servers.push(server);
+
+    const allowed = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: "http://localhost:5173" },
+    });
+    expect(allowed.status).toBe(200);
+    expect(allowed.headers.get("access-control-allow-origin")).toBe(
+      "http://localhost:5173",
+    );
+
+    const disallowed = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: "https://evil.attacker.example" },
+    });
+    expect(disallowed.status).toBe(200);
+    expect(disallowed.headers.get("access-control-allow-origin")).toBeNull();
+
+    const noOrigin = await fetch(`${baseUrl}/api/health`);
+    expect(noOrigin.status).toBe(200);
   });
 
   it("ranks curated KB docs for troubleshooting queries", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "triage-test-"));
-    cleanupDirs.push(dir);
-    const { server, baseUrl } = await startServer(makeMockService(), dir);
+    const dir = createTempDir();
+    const { server, baseUrl } = await startServer(makeRealWebhookService(), dir);
     servers.push(server);
 
     const res = await fetch(`${baseUrl}/api/kb/search?q=hmac+signature+raw+body`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as { results: Array<{ id: string }> };
     expect(body.results[0]?.id).toBe("webhooks-and-hmac");
+  });
+});
+
+describe("TicketStore persistence and recovery", () => {
+  const cleanupDirs: string[] = [];
+
+  const createTempDir = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), "triage-store-"));
+    cleanupDirs.push(dir);
+    return dir;
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    for (const dir of cleanupDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("atomically persists and reloads tickets and pending analyses", () => {
+    const dir = createTempDir();
+    const filePath = join(dir, "tickets.json");
+
+    const store1 = new TicketStore(filePath);
+    const created = store1.create({
+      title: "Persisted ticket test",
+      summary: "Should survive reloading a fresh TicketStore instance.",
+      conversationId: "conv_persist_1",
+    });
+    store1.attachPostCallAnalysis({
+      conversationId: "conv_pending_reload",
+      receivedAt: "2026-12-29T00:00:00.000Z",
+      eventType: "post_call_transcription",
+      callSuccessful: "success",
+      transcriptSummary: "Buffered before reload",
+      dataCollection: {},
+      evaluations: [],
+    });
+
+    const store2 = new TicketStore(filePath);
+    expect(store2.list()).toHaveLength(1);
+    expect(store2.list()[0]?.id).toBe(created.id);
+    expect(store2.pendingCount()).toBe(1);
+
+    const attached = store2.create({
+      title: "Late ticket after reload",
+      summary: "Should automatically pick up buffered post-call analysis.",
+      conversationId: "conv_pending_reload",
+    });
+    expect(attached.postCallAnalysis?.transcriptSummary).toBe(
+      "Buffered before reload",
+    );
+    expect(store2.pendingCount()).toBe(0);
+  });
+
+  it("backs up corrupt JSON store files instead of silently wiping data", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const dir = createTempDir();
+    const filePath = join(dir, "tickets.json");
+    writeFileSync(filePath, "{ not valid json!!!", "utf8");
+
+    const store = new TicketStore(filePath);
+    expect(store.list()).toEqual([]);
+    expect(warnSpy).toHaveBeenCalledOnce();
+
+    const files = readdirSync(dir);
+    const backup = files.find((f) => f.startsWith("tickets.json.corrupt."));
+    expect(backup).toBeDefined();
+    expect(readFileSync(join(dir, backup!), "utf8")).toBe("{ not valid json!!!");
+  });
+
+  it("loads legacy raw array tickets.json backwards-compatibly", () => {
+    const dir = createTempDir();
+    const filePath = join(dir, "tickets.json");
+    const legacy: TriageTicket[] = [
+      {
+        id: "TSE-LEGACY01",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        status: "open",
+        severity: "P3",
+        assignedQueue: "tse-general",
+        routingReason: "Legacy ticket.",
+        title: "Legacy array format ticket",
+        summary: "Stored before object envelope with pendingAnalyses existed.",
+        productArea: "webhooks",
+        issueCategory: "webhook_failure",
+        environment: "staging",
+        planTier: "pro",
+        transportMode: "webhook",
+      },
+    ];
+    writeFileSync(filePath, JSON.stringify(legacy, null, 2), "utf8");
+
+    const store = new TicketStore(filePath);
+    expect(store.list()).toHaveLength(1);
+    expect(store.list()[0]?.id).toBe("TSE-LEGACY01");
+    expect(store.pendingCount()).toBe(0);
+  });
+});
+
+describe("parseDotEnv", () => {
+  it("strips matching quotes, handles export prefix, and skips comments/blank lines", () => {
+    const parsed = parseDotEnv(`
+      # comment line
+
+      DOUBLE="hello world"
+      SINGLE='quoted=value'
+      UNQUOTED=plain_value
+      export EXPORTED="from_export"
+      MISMATCH="not_closed'
+    `);
+
+    expect(parsed).toEqual({
+      DOUBLE: "hello world",
+      SINGLE: "quoted=value",
+      UNQUOTED: "plain_value",
+      EXPORTED: "from_export",
+      MISMATCH: "\"not_closed'",
+    });
+  });
+});
+
+describe("KB and agent-config contract", () => {
+  it("matches every suggest_doc_link enum ID with KB_DOC_INDEX and existing agent/kb files", () => {
+    const repoRoot = process.cwd();
+    const config = JSON.parse(
+      readFileSync(resolve(repoRoot, "agent/agent-config.json"), "utf8"),
+    ) as {
+      conversation_config: {
+        agent: {
+          prompt: {
+            tools: Array<{
+              name: string;
+              parameters?: {
+                properties?: {
+                  id?: { enum?: string[] };
+                };
+              };
+            }>;
+          };
+        };
+      };
+    };
+
+    const suggestTool = config.conversation_config.agent.prompt.tools.find(
+      (tool) => tool.name === "suggest_doc_link",
+    );
+    expect(suggestTool).toBeDefined();
+
+    const enumIds = suggestTool?.parameters?.properties?.id?.enum ?? [];
+    const indexIds = KB_DOC_INDEX.map((doc) => doc.id);
+
+    expect([...enumIds].sort()).toEqual([...indexIds].sort());
+
+    for (const doc of KB_DOC_INDEX) {
+      const kbFilePath = resolve(repoRoot, "agent/kb", doc.file);
+      expect(existsSync(kbFilePath), `Missing KB file: ${kbFilePath}`).toBe(true);
+    }
   });
 });
