@@ -1,0 +1,76 @@
+import type { CreateTicketInput, TriageTicket } from "@triage/shared";
+
+const BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "";
+
+export interface SessionStatus {
+  apiKeyConfigured: boolean;
+  agentIdConfigured: boolean;
+  webhookSecretConfigured: boolean;
+}
+
+export interface KbSearchResult {
+  id: string;
+  title: string;
+  url: string;
+  category?: string;
+  summary: string;
+  score: number;
+  snippet: string;
+}
+
+export async function fetchSessionStatus(): Promise<SessionStatus> {
+  const res = await fetch(`${BASE}/api/session/status`);
+  if (!res.ok) throw new Error(`Status check failed (${res.status})`);
+  return (await res.json()) as SessionStatus;
+}
+
+export async function fetchSignedUrl(): Promise<string> {
+  const res = await fetch(`${BASE}/api/session/signed-url`);
+  const data = (await res.json()) as {
+    signedUrl?: string;
+    error?: string;
+    hint?: string;
+  };
+  if (!res.ok || !data.signedUrl) {
+    throw new Error(
+      [data.error ?? "Failed to fetch signed URL", data.hint]
+        .filter(Boolean)
+        .join(" — "),
+    );
+  }
+  return data.signedUrl;
+}
+
+export async function fetchTickets(): Promise<TriageTicket[]> {
+  const res = await fetch(`${BASE}/api/tickets`);
+  if (!res.ok) throw new Error(`Failed to fetch tickets (${res.status})`);
+  const data = (await res.json()) as { tickets: TriageTicket[] };
+  return data.tickets;
+}
+
+export async function submitTicket(
+  input: CreateTicketInput,
+): Promise<TriageTicket> {
+  const res = await fetch(`${BASE}/api/tickets`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json()) as {
+    ticket?: TriageTicket;
+    error?: string;
+  };
+  if (!res.ok || !data.ticket) {
+    throw new Error(data.error ?? `Failed to submit ticket (${res.status})`);
+  }
+  return data.ticket;
+}
+
+export async function searchKb(query: string): Promise<KbSearchResult[]> {
+  const res = await fetch(
+    `${BASE}/api/kb/search?q=${encodeURIComponent(query)}`,
+  );
+  if (!res.ok) throw new Error(`KB search failed (${res.status})`);
+  const data = (await res.json()) as { results: KbSearchResult[] };
+  return data.results;
+}
