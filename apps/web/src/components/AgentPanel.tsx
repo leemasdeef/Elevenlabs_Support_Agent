@@ -12,6 +12,7 @@ import {
   Mic,
   MicOff,
   PhoneOff,
+  Radio,
   Send,
   ShieldAlert,
   Sparkles,
@@ -20,8 +21,31 @@ import {
   Wrench,
 } from "lucide-react";
 import { type FormEvent, useCallback, useRef, useState } from "react";
-import { fetchSignedUrl } from "../api.js";
+import { fetchSignedUrl, fetchWebrtcToken } from "../api.js";
 import { sanitizeTriageToolParams } from "../triage-tools.js";
+
+type TransportMode = "text" | "voice-webrtc" | "voice-websocket";
+
+const TRANSPORT_META: Record<
+  TransportMode,
+  { label: string; connectedLabel: string; hint: string }
+> = {
+  text: {
+    label: "Text",
+    connectedLabel: "text-only · WebSocket",
+    hint: "Text mode saves voice minutes (recommended on Free plan).",
+  },
+  "voice-webrtc": {
+    label: "Voice · WebRTC",
+    connectedLabel: "voice · WebRTC",
+    hint: "WebRTC is recommended for voice (echo cancellation & resilience).",
+  },
+  "voice-websocket": {
+    label: "Voice · WS",
+    connectedLabel: "voice · WebSocket",
+    hint: "WebSocket fallback for networks/firewalls that block WebRTC UDP.",
+  },
+};
 
 export interface TranscriptEntry {
   id: string;
@@ -102,7 +126,8 @@ export function AgentPanel({
   onConversationId,
   onLoadScenario,
 }: AgentPanelProps) {
-  const [textOnly, setTextOnly] = useState(true);
+  const [transportMode, setTransportMode] = useState<TransportMode>("text");
+  const isTextOnly = transportMode === "text";
   const [micMuted, setMicMuted] = useState(false);
   const [speakerMuted, setSpeakerMuted] = useState(false);
   const [draftMessage, setDraftMessage] = useState("");
@@ -143,7 +168,7 @@ export function AgentPanel({
   );
 
   const conversation = useConversation({
-    textOnly,
+    textOnly: isTextOnly,
     micMuted,
     onConnect: ({ conversationId }) => {
       setError(null);
@@ -152,7 +177,7 @@ export function AgentPanel({
       }
       appendEntry(
         "system",
-        `Connected (${textOnly ? "text-only chat" : "voice"}) — session ${conversationId ?? "active"}.`,
+        `Connected (${TRANSPORT_META[transportMode].connectedLabel}) — session ${conversationId ?? "active"}.`,
       );
     },
     onDisconnect: () => {
@@ -223,7 +248,7 @@ export function AgentPanel({
   const handleStart = useCallback(async () => {
     setError(null);
     try {
-      if (!textOnly) {
+      if (transportMode !== "text") {
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: true,
         });
@@ -233,14 +258,26 @@ export function AgentPanel({
           stream.getTracks().forEach((track) => track.stop());
         }
       }
-      const signedUrl = await fetchSignedUrl();
-      await conversation.startSession({ signedUrl });
+
+      if (transportMode === "voice-webrtc") {
+        const token = await fetchWebrtcToken();
+        await conversation.startSession({
+          conversationToken: token,
+          connectionType: "webrtc",
+        });
+      } else {
+        const signedUrl = await fetchSignedUrl();
+        await conversation.startSession({
+          signedUrl,
+          connectionType: "websocket",
+        });
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Unable to start conversation",
       );
     }
-  }, [conversation, textOnly]);
+  }, [conversation, transportMode]);
 
   const handleEnd = useCallback(async () => {
     try {
@@ -318,115 +355,144 @@ export function AgentPanel({
 
   return (
     <section className="flex h-[calc(100vh-8.5rem)] min-h-[540px] flex-col rounded-2xl border border-zinc-800 bg-zinc-900/70 shadow-xl">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 px-5 py-4">
-        <div className="flex items-center gap-3">
-          <span className={`h-2.5 w-2.5 rounded-full ${statusColor}`} />
-          <div>
-            <h2 className="text-sm font-semibold text-zinc-100">
-              ElevenAgents Triage Console
-            </h2>
-            <p className="text-xs text-zinc-400">
-              {isConnected
-                ? conversation.isSpeaking
-                  ? "Agent is speaking..."
-                  : "Connected and listening"
-                : isConnecting
-                  ? "Requesting signed URL..."
-                  : "Disconnected"}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
-            <button
-              type="button"
-              disabled={isConnected || isConnecting}
-              onClick={() => setTextOnly(true)}
-              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 transition ${
-                textOnly
-                  ? "bg-zinc-800 text-zinc-100"
-                  : "text-zinc-400 hover:text-zinc-200"
-              } disabled:opacity-50`}
-            >
-              <MessageSquare className="h-3.5 w-3.5" />
-              Text
-            </button>
-            <button
-              type="button"
-              disabled={isConnected || isConnecting}
-              onClick={() => setTextOnly(false)}
-              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 transition ${
-                !textOnly
-                  ? "bg-zinc-800 text-zinc-100"
-                  : "text-zinc-400 hover:text-zinc-200"
-              } disabled:opacity-50`}
-            >
-              <Mic className="h-3.5 w-3.5" />
-              Voice
-            </button>
+      <div className="border-b border-zinc-800 px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className={`h-2.5 w-2.5 rounded-full ${statusColor}`} />
+            <div>
+              <h2 className="text-sm font-semibold text-zinc-100">
+                ElevenAgents Triage Console
+              </h2>
+              <p className="text-xs text-zinc-400">
+                {isConnected
+                  ? conversation.isSpeaking
+                    ? "Agent is speaking..."
+                    : "Connected and listening"
+                  : isConnecting
+                    ? transportMode === "voice-webrtc"
+                      ? "Requesting WebRTC token..."
+                      : "Requesting signed URL..."
+                    : "Disconnected"}
+              </p>
+            </div>
           </div>
 
-          {isConnected && !textOnly && (
-            <>
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label="Session transport mode"
+              className="flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-xs"
+            >
               <button
                 type="button"
-                onClick={toggleMicMute}
-                aria-label={micMuted ? "Unmute microphone" : "Mute microphone"}
-                title={micMuted ? "Unmute microphone" : "Mute microphone"}
-                className="rounded-lg border border-zinc-700 bg-zinc-800 p-2 text-zinc-200 transition hover:bg-zinc-700"
+                disabled={isConnected || isConnecting}
+                aria-pressed={transportMode === "text"}
+                onClick={() => setTransportMode("text")}
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 transition ${
+                  transportMode === "text"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-400 hover:text-zinc-200"
+                } disabled:opacity-50`}
               >
-                {micMuted ? (
-                  <MicOff className="h-4 w-4 text-amber-400" />
-                ) : (
-                  <Mic className="h-4 w-4" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={toggleSpeakerMute}
-                aria-label={
-                  speakerMuted ? "Unmute agent audio" : "Mute agent audio"
-                }
-                title={speakerMuted ? "Unmute agent audio" : "Mute agent audio"}
-                className="rounded-lg border border-zinc-700 bg-zinc-800 p-2 text-zinc-200 transition hover:bg-zinc-700"
-              >
-                {speakerMuted ? (
-                  <VolumeX className="h-4 w-4 text-amber-400" />
-                ) : (
-                  <Volume2 className="h-4 w-4" />
-                )}
-              </button>
-            </>
-          )}
-
-          {isConnected ? (
-            <button
-              type="button"
-              onClick={handleEnd}
-              className="flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-rose-500"
-            >
-              <PhoneOff className="h-3.5 w-3.5" />
-              End
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={isConnecting}
-              onClick={handleStart}
-              className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-indigo-500 disabled:opacity-60"
-            >
-              {isConnecting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : textOnly ? (
                 <MessageSquare className="h-3.5 w-3.5" />
-              ) : (
+                Text
+              </button>
+              <button
+                type="button"
+                disabled={isConnected || isConnecting}
+                aria-pressed={transportMode === "voice-webrtc"}
+                onClick={() => setTransportMode("voice-webrtc")}
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 transition ${
+                  transportMode === "voice-webrtc"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-400 hover:text-zinc-200"
+                } disabled:opacity-50`}
+              >
+                <Radio className="h-3.5 w-3.5" />
+                Voice · WebRTC
+              </button>
+              <button
+                type="button"
+                disabled={isConnected || isConnecting}
+                aria-pressed={transportMode === "voice-websocket"}
+                onClick={() => setTransportMode("voice-websocket")}
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 transition ${
+                  transportMode === "voice-websocket"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-400 hover:text-zinc-200"
+                } disabled:opacity-50`}
+              >
                 <Mic className="h-3.5 w-3.5" />
-              )}
-              {isConnecting ? "Connecting" : "Start Triage"}
-            </button>
-          )}
+                Voice · WS
+              </button>
+            </div>
+
+            {isConnected && !isTextOnly && (
+              <>
+                <button
+                  type="button"
+                  onClick={toggleMicMute}
+                  aria-label={micMuted ? "Unmute microphone" : "Mute microphone"}
+                  title={micMuted ? "Unmute microphone" : "Mute microphone"}
+                  className="rounded-lg border border-zinc-700 bg-zinc-800 p-2 text-zinc-200 transition hover:bg-zinc-700"
+                >
+                  {micMuted ? (
+                    <MicOff className="h-4 w-4 text-amber-400" />
+                  ) : (
+                    <Mic className="h-4 w-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleSpeakerMute}
+                  aria-label={
+                    speakerMuted ? "Unmute agent audio" : "Mute agent audio"
+                  }
+                  title={speakerMuted ? "Unmute agent audio" : "Mute agent audio"}
+                  className="rounded-lg border border-zinc-700 bg-zinc-800 p-2 text-zinc-200 transition hover:bg-zinc-700"
+                >
+                  {speakerMuted ? (
+                    <VolumeX className="h-4 w-4 text-amber-400" />
+                  ) : (
+                    <Volume2 className="h-4 w-4" />
+                  )}
+                </button>
+              </>
+            )}
+
+            {isConnected ? (
+              <button
+                type="button"
+                onClick={handleEnd}
+                className="flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-rose-500"
+              >
+                <PhoneOff className="h-3.5 w-3.5" />
+                End
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isConnecting}
+                onClick={handleStart}
+                className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-indigo-500 disabled:opacity-60"
+              >
+                {isConnecting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : isTextOnly ? (
+                  <MessageSquare className="h-3.5 w-3.5" />
+                ) : transportMode === "voice-webrtc" ? (
+                  <Radio className="h-3.5 w-3.5" />
+                ) : (
+                  <Mic className="h-3.5 w-3.5" />
+                )}
+                {isConnecting ? "Connecting" : "Start Triage"}
+              </button>
+            )}
+          </div>
         </div>
+        <p className="mt-2 text-[11px] text-zinc-500" data-testid="transport-hint">
+          {TRANSPORT_META[transportMode].hint}
+        </p>
       </div>
 
       {!apiReady && (

@@ -1,10 +1,12 @@
 import type { DocSuggestion } from "@triage/shared";
-import { BookOpen, ExternalLink, Search } from "lucide-react";
+import { BookOpen, ExternalLink, FileText, Search } from "lucide-react";
 import { type FormEvent, useState } from "react";
-import { searchKb } from "../api.js";
+import { type KbDocFull, fetchKbDoc, searchKb } from "../api.js";
+import { RunbookModal } from "./RunbookModal.js";
 
 export interface SuggestedDocItem extends DocSuggestion {
   note?: string;
+  snippet?: string;
 }
 
 interface DocSuggestionsProps {
@@ -15,6 +17,12 @@ interface DocSuggestionsProps {
 export function DocSuggestions({ docs, onReplaceDocs }: DocSuggestionsProps) {
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [activeMeta, setActiveMeta] = useState<SuggestedDocItem | null>(null);
+  const [activeDoc, setActiveDoc] = useState<KbDocFull | null>(null);
+  const [loadingDoc, setLoadingDoc] = useState(false);
+  const [docError, setDocError] = useState<string | null>(null);
 
   const handleSearch = async (event: FormEvent) => {
     event.preventDefault();
@@ -28,10 +36,30 @@ export function DocSuggestions({ docs, onReplaceDocs }: DocSuggestionsProps) {
           url: r.url,
           summary: r.summary,
           category: r.category,
+          snippet: r.snippet,
         })),
       );
     } finally {
       setSearching(false);
+    }
+  };
+
+  const handleOpenRunbook = async (doc: SuggestedDocItem) => {
+    setActiveMeta(doc);
+    setActiveDoc(null);
+    setDocError(null);
+    setLoadingDoc(true);
+    setModalOpen(true);
+
+    try {
+      const fullDoc = await fetchKbDoc(doc.id);
+      setActiveDoc(fullDoc);
+    } catch (err) {
+      setDocError(
+        err instanceof Error ? err.message : "Failed to load runbook",
+      );
+    } finally {
+      setLoadingDoc(false);
     }
   };
 
@@ -53,7 +81,7 @@ export function DocSuggestions({ docs, onReplaceDocs }: DocSuggestionsProps) {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search runbooks (e.g., 429, signed url, hmac)..."
+            placeholder="Search runbooks (e.g., twilio, ulaw, custom llm, hmac)..."
             className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2 pl-8 pr-3 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
           />
         </div>
@@ -77,26 +105,47 @@ export function DocSuggestions({ docs, onReplaceDocs }: DocSuggestionsProps) {
           </p>
         ) : (
           docs.map((doc) => (
-            <a
+            <article
               key={doc.id}
-              href={doc.url}
-              target="_blank"
-              rel="noreferrer"
-              className="group block rounded-xl border border-zinc-800 bg-zinc-950 p-3 transition hover:border-indigo-500/50"
+              className="rounded-xl border border-zinc-800 bg-zinc-950 p-3 transition hover:border-indigo-500/50"
             >
-              <div className="flex items-start justify-between gap-2">
-                <h3 className="text-xs font-medium text-zinc-100 group-hover:text-indigo-300">
-                  {doc.title}
-                </h3>
-                <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-500 group-hover:text-indigo-400" />
-              </div>
+              <h3 className="text-xs font-medium text-zinc-100">{doc.title}</h3>
               <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">
-                {doc.note ?? doc.summary}
+                {doc.note ?? doc.snippet ?? doc.summary}
               </p>
-            </a>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleOpenRunbook(doc)}
+                  className="inline-flex items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/20"
+                >
+                  <FileText className="h-3 w-3" />
+                  Read Runbook
+                </button>
+                <a
+                  href={doc.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  Official Docs
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+            </article>
           ))
         )}
       </div>
+
+      <RunbookModal
+        open={modalOpen}
+        doc={activeDoc}
+        loading={loadingDoc}
+        error={docError}
+        fallbackTitle={activeMeta?.title}
+        fallbackUrl={activeMeta?.url}
+        onClose={() => setModalOpen(false)}
+      />
     </section>
   );
 }

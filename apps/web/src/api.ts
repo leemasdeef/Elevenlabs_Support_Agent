@@ -22,6 +22,16 @@ export interface KbSearchResult {
   snippet: string;
 }
 
+export interface KbDocFull {
+  id: string;
+  title: string;
+  url: string;
+  category?: string;
+  summary: string;
+  keywords?: string[];
+  content: string;
+}
+
 export async function fetchSessionStatus(): Promise<SessionStatus> {
   const res = await fetch(`${BASE}/api/session/status`);
   if (!res.ok) throw new Error(`Status check failed (${res.status})`);
@@ -43,6 +53,23 @@ export async function fetchSignedUrl(): Promise<string> {
     );
   }
   return data.signedUrl;
+}
+
+export async function fetchWebrtcToken(): Promise<string> {
+  const res = await fetch(`${BASE}/api/session/webrtc-token`);
+  const data = (await res.json()) as {
+    token?: string;
+    error?: string;
+    hint?: string;
+  };
+  if (!res.ok || !data.token) {
+    throw new Error(
+      [data.error ?? "Failed to fetch WebRTC token", data.hint]
+        .filter(Boolean)
+        .join(" — "),
+    );
+  }
+  return data.token;
 }
 
 export async function fetchTickets(): Promise<TriageTicket[]> {
@@ -113,4 +140,13 @@ export async function searchKb(query: string): Promise<KbSearchResult[]> {
   if (!res.ok) throw new Error(`KB search failed (${res.status})`);
   const data = (await res.json()) as { results: KbSearchResult[] };
   return data.results;
+}
+
+export async function fetchKbDoc(id: string): Promise<KbDocFull> {
+  const res = await fetch(`${BASE}/api/kb/${encodeURIComponent(id)}`);
+  const data = (await res.json()) as { doc?: KbDocFull; error?: string };
+  if (!res.ok || !data.doc) {
+    throw new Error(data.error ?? `Failed to load runbook (${res.status})`);
+  }
+  return data.doc;
 }
