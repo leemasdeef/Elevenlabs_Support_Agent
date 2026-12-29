@@ -1,6 +1,8 @@
 import {
   CreateTicketInputSchema,
   UpdateTicketInputSchema,
+  computeTicketInsights,
+  formatProductGapDigest,
   redactSecrets,
   redactTicketInput,
 } from "@triage/shared";
@@ -15,6 +17,13 @@ export function createTicketsRouter(
 
   router.get("/", (_req, res) => {
     res.json({ tickets: store.list() });
+  });
+
+  // Mount /insights BEFORE /:id so Express does not treat "insights" as a ticket ID.
+  router.get("/insights", (_req, res) => {
+    const insights = computeTicketInsights(store.list());
+    const markdownDigest = formatProductGapDigest(insights);
+    res.json({ insights, markdownDigest });
   });
 
   router.get("/:id", (req, res) => {

@@ -7,6 +7,7 @@ import {
 } from "./elevenlabs.js";
 import { KbSearchIndex } from "./kb-search.js";
 import { createRateLimiter } from "./rate-limit.js";
+import { createDiagnosticsRouter } from "./routes/diagnostics.js";
 import { createKbRouter } from "./routes/kb.js";
 import { createSessionRouter } from "./routes/session.js";
 import { createTicketsRouter } from "./routes/tickets.js";
@@ -67,6 +68,7 @@ export function createApp(deps: AppDependencies = {}): Express {
   app.use("/api/session", createSessionRouter(env, elevenlabs, sessionLimiter));
   app.use("/api/tickets", createTicketsRouter(store, ticketsLimiter));
   app.use("/api/kb", createKbRouter(kb));
+  app.use("/api/diagnostics", createDiagnosticsRouter(env, elevenlabs, store));
 
   return app;
 }

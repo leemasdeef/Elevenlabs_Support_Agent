@@ -1,6 +1,14 @@
-import type { PostCallAnalysis, PostCallEvaluation } from "@triage/shared";
+import type {
+  PostCallAnalysis,
+  PostCallEvaluation,
+  TriageTicket,
+} from "@triage/shared";
 import express, { Router } from "express";
-import { type AppEnv, isConfiguredValue } from "../env.js";
+import {
+  type AppEnv,
+  type WebhookSecretMode,
+  resolveWebhookSecret,
+} from "../env.js";
 import type { ElevenLabsService } from "../elevenlabs.js";
 import type { TicketStore } from "../tickets-store.js";
 
@@ -85,6 +93,111 @@ function extractCallInitiationFailure(
   };
 }
 
+export interface ProcessSignedWebhookInput {
+  rawBody: string;
+  signature: string | undefined;
+  env: AppEnv;
+  elevenlabs: ElevenLabsService;
+  store: TicketStore;
+}
+
+export interface ProcessSignedWebhookResult {
+  status: 200 | 400 | 503;
+  secretMode: WebhookSecretMode;
+  matchedTicket: TriageTicket | null;
+  body: Record<string, unknown>;
+}
+
+export async function processSignedWebhook({
+  rawBody,
+  signature,
+  env,
+  elevenlabs,
+  store,
+}: ProcessSignedWebhookInput): Promise<ProcessSignedWebhookResult> {
+  const resolved = resolveWebhookSecret(env);
+  if (!resolved.secret) {
+    return {
+      status: 503,
+      secretMode: resolved.mode,
+      matchedTicket: null,
+      body: {
+        error: "ELEVENLABS_WEBHOOK_SECRET is not configured on the server.",
+      },
+    };
+  }
+
+  if (typeof signature !== "string" || !signature.trim()) {
+    return {
+      status: 400,
+      secretMode: resolved.mode,
+      matchedTicket: null,
+      body: { error: "Missing ElevenLabs-Signature header" },
+    };
+  }
+
+  if (!rawBody) {
+    return {
+      status: 400,
+      secretMode: resolved.mode,
+      matchedTicket: null,
+      body: { error: "Empty webhook payload" },
+    };
+  }
+
+  let event: ElevenLabsWebhookPayload;
+  try {
+    event = (await elevenlabs.constructWebhookEvent(
+      rawBody,
+      signature,
+      resolved.secret,
+    )) as ElevenLabsWebhookPayload;
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Invalid webhook signature";
+    return {
+      status: 400,
+      secretMode: resolved.mode,
+      matchedTicket: null,
+      body: { error: message },
+    };
+  }
+
+  let analysis: PostCallAnalysis | null = null;
+  if (event.type === "post_call_transcription") {
+    analysis = extractPostCallTranscription(event);
+  } else if (event.type === "call_initiation_failure") {
+    analysis = extractCallInitiationFailure(event);
+  }
+
+  if (analysis) {
+    const { matchedTicket, buffered } = store.attachPostCallAnalysis(analysis);
+    return {
+      status: 200,
+      secretMode: resolved.mode,
+      matchedTicket,
+      body: {
+        received: true,
+        type: event.type,
+        matchedTicketId: matchedTicket?.id ?? null,
+        buffered,
+      },
+    };
+  }
+
+  return {
+    status: 200,
+    secretMode: resolved.mode,
+    matchedTicket: null,
+    body: {
+      received: true,
+      type: event.type ?? "unknown",
+      matchedTicketId: null,
+      buffered: false,
+    },
+  };
+}
+
 export function createWebhooksRouter(
   env: AppEnv,
   elevenlabs: ElevenLabsService,
@@ -98,18 +211,9 @@ export function createWebhooksRouter(
     "/post-call",
     express.raw({ type: "application/json", limit: "2mb" }),
     async (req, res) => {
-      if (!isConfiguredValue(env.ELEVENLABS_WEBHOOK_SECRET)) {
-        res.status(503).json({
-          error: "ELEVENLABS_WEBHOOK_SECRET is not configured on the server.",
-        });
-        return;
-      }
-
-      const signature = req.headers["elevenlabs-signature"];
-      if (typeof signature !== "string" || !signature.trim()) {
-        res.status(400).json({ error: "Missing ElevenLabs-Signature header" });
-        return;
-      }
+      const signatureHeader = req.headers["elevenlabs-signature"];
+      const signature =
+        typeof signatureHeader === "string" ? signatureHeader : undefined;
 
       const rawBody = Buffer.isBuffer(req.body)
         ? req.body.toString("utf8")
@@ -117,50 +221,15 @@ export function createWebhooksRouter(
           ? req.body
           : "";
 
-      if (!rawBody) {
-        res.status(400).json({ error: "Empty webhook payload" });
-        return;
-      }
-
-      let event: ElevenLabsWebhookPayload;
-      try {
-        event = (await elevenlabs.constructWebhookEvent(
-          rawBody,
-          signature,
-          env.ELEVENLABS_WEBHOOK_SECRET,
-        )) as ElevenLabsWebhookPayload;
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "Invalid webhook signature";
-        res.status(400).json({ error: message });
-        return;
-      }
-
-      let analysis: PostCallAnalysis | null = null;
-      if (event.type === "post_call_transcription") {
-        analysis = extractPostCallTranscription(event);
-      } else if (event.type === "call_initiation_failure") {
-        analysis = extractCallInitiationFailure(event);
-      }
-
-      if (analysis) {
-        const { matchedTicket, buffered } =
-          store.attachPostCallAnalysis(analysis);
-        res.status(200).json({
-          received: true,
-          type: event.type,
-          matchedTicketId: matchedTicket?.id ?? null,
-          buffered,
-        });
-        return;
-      }
-
-      res.status(200).json({
-        received: true,
-        type: event.type ?? "unknown",
-        matchedTicketId: null,
-        buffered: false,
+      const result = await processSignedWebhook({
+        rawBody,
+        signature,
+        env,
+        elevenlabs,
+        store,
       });
+
+      res.status(result.status).json(result.body);
     },
   );
 

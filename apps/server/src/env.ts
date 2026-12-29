@@ -55,10 +55,12 @@ export function loadDotEnv(
 }
 
 const EnvSchema = z.object({
+  NODE_ENV: z.string().default("development"),
   PORT: z.coerce.number().int().positive().default(3001),
   ELEVENLABS_API_KEY: z.string().optional(),
   ELEVENLABS_AGENT_ID: z.string().optional(),
   ELEVENLABS_WEBHOOK_SECRET: z.string().optional(),
+  ENABLE_WEBHOOK_SIMULATOR: z.string().optional(),
   TICKETS_STORE_PATH: z.string().optional(),
   CORS_ORIGINS: z.string().default("http://localhost:5173"),
   RATE_LIMIT_SESSION_MAX: z.coerce.number().int().positive().default(10),
@@ -66,6 +68,38 @@ const EnvSchema = z.object({
 });
 
 export type AppEnv = z.infer<typeof EnvSchema>;
+
+export const LOCAL_SIMULATOR_WEBHOOK_SECRET = "whsec_local_simulator_dev_only";
+
+export type WebhookSecretMode = "configured" | "local_simulator" | "unconfigured";
+
+export function isWebhookSimulatorEnabled(env: AppEnv): boolean {
+  if (env.ENABLE_WEBHOOK_SIMULATOR === "true") return true;
+  if (env.ENABLE_WEBHOOK_SIMULATOR === "false") return false;
+  return env.NODE_ENV !== "production";
+}
+
+export function resolveWebhookSecret(env: AppEnv): {
+  secret: string | null;
+  mode: WebhookSecretMode;
+} {
+  if (isConfiguredValue(env.ELEVENLABS_WEBHOOK_SECRET)) {
+    return {
+      secret: env.ELEVENLABS_WEBHOOK_SECRET,
+      mode: "configured",
+    };
+  }
+  if (isWebhookSimulatorEnabled(env)) {
+    return {
+      secret: LOCAL_SIMULATOR_WEBHOOK_SECRET,
+      mode: "local_simulator",
+    };
+  }
+  return {
+    secret: null,
+    mode: "unconfigured",
+  };
+}
 
 export function readEnv(overrides: Partial<NodeJS.ProcessEnv> = {}): AppEnv {
   loadDotEnv();
