@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { KbDocFull, KbSearchResult } from "../api.js";
@@ -88,6 +88,8 @@ describe("DocSuggestions & RunbookModal", () => {
 
     const officialLink = screen.getByRole("link", { name: /Official Docs/i });
     expect(officialLink).toHaveAttribute("href", SAMPLE_SEARCH_RESULT.url);
+    expect(officialLink).toHaveAttribute("target", "_blank");
+    expect(officialLink).toHaveAttribute("rel", "noreferrer");
 
     // Open in-app runbook modal
     fireEvent.click(screen.getByRole("button", { name: /Read Runbook/i }));
@@ -97,6 +99,12 @@ describe("DocSuggestions & RunbookModal", () => {
 
     const dialog = screen.getByRole("dialog");
     expect(dialog).toBeInTheDocument();
+    const modalOfficialLink = within(dialog).getByRole("link", {
+      name: /Official Docs/i,
+    });
+    expect(modalOfficialLink).toHaveAttribute("href", SAMPLE_FULL_DOC.url);
+    expect(modalOfficialLink).toHaveAttribute("target", "_blank");
+    expect(modalOfficialLink).toHaveAttribute("rel", "noreferrer");
     const nestedCode = screen
       .getAllByText("ulaw_8000")
       .find((el) => el.tagName === "CODE");

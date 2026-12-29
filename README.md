@@ -148,6 +148,7 @@ Copy the printed `ELEVENLABS_AGENT_ID` into `.env`, then run `pnpm dev`.
 │   └── web/                       # React + Vite + Tailwind UI (@elevenlabs/react)
 └── scripts/
     ├── check-api.ts               # Optional live connectivity check (voices / --tts)
+    ├── check-doc-links.ts         # Optional live KB Official Docs link verifier (HTML + .md)
     └── provision-agent.ts         # Idempotent agent provisioner with schema validation & --sync-kb
 ```
 
@@ -163,6 +164,13 @@ pnpm test
 pnpm build
 pnpm agent:provision --dry-run
 pnpm agent:provision --dry-run --sync-kb
+```
+
+To verify live public ElevenLabs Official Docs URLs (uses 0 API credits, no API key required):
+
+```bash
+pnpm check:docs
+VERIFY_DOC_LINKS=1 pnpm test
 ```
 
 CI additionally verifies:

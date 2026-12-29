@@ -10,7 +10,12 @@ import {
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { KB_DOC_INDEX, type TriageTicket } from "@triage/shared";
+import {
+  KB_DOC_INDEX,
+  type TriageTicket,
+  extractHtmlTitle,
+  validateDocLinkCheck,
+} from "@triage/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.js";
 import { type AppEnv, parseDotEnv } from "./env.js";
@@ -1194,6 +1199,63 @@ describe("KB and agent-config contract", () => {
     for (const doc of KB_DOC_INDEX) {
       const kbFilePath = resolve(repoRoot, "agent/kb", doc.file);
       expect(existsSync(kbFilePath), `Missing KB file: ${kbFilePath}`).toBe(true);
+
+      expect(doc.url).toMatch(/^https:\/\/elevenlabs\.io\/docs\/.+/);
+      expect(doc.url.endsWith("/"), `Trailing slash in ${doc.id}: ${doc.url}`).toBe(
+        false,
+      );
+      expect(doc.url).not.toContain("/app/sign-in");
+
+      const markdown = readFileSync(kbFilePath, "utf8");
+      const headerMatch = /^Official Docs:\s*(\S+)\s*$/m.exec(
+        markdown.split(/\r?\n/).slice(0, 10).join("\n"),
+      );
+      expect(
+        headerMatch?.[1],
+        `${doc.file} must declare Official Docs: ${doc.url} verbatim`,
+      ).toBe(doc.url);
     }
   });
+
+  it.skipIf(process.env.VERIFY_DOC_LINKS !== "1")(
+    "verifies every KB_DOC_INDEX URL returns direct 200 HTML and 200 .md (VERIFY_DOC_LINKS=1)",
+    async () => {
+      for (const doc of KB_DOC_INDEX) {
+        const [htmlRes, mdRes] = await Promise.all([
+          fetch(doc.url, {
+            redirect: "manual",
+            headers: {
+              "User-Agent": "elevenlabs-support-agent-doc-link-test/0.1",
+              Accept: "text/html",
+            },
+            signal: AbortSignal.timeout(15_000),
+          }),
+          fetch(`${doc.url}.md`, {
+            redirect: "manual",
+            headers: {
+              "User-Agent": "elevenlabs-support-agent-doc-link-test/0.1",
+              Accept: "text/markdown, text/plain, */*",
+            },
+            signal: AbortSignal.timeout(15_000),
+          }),
+        ]);
+
+        const htmlTitle =
+          htmlRes.status === 200 ? extractHtmlTitle(await htmlRes.text()) : null;
+        const result = validateDocLinkCheck({
+          url: doc.url,
+          htmlStatus: htmlRes.status,
+          locationHeader: htmlRes.headers.get("location"),
+          htmlTitle,
+          mdStatus: mdRes.status,
+        });
+
+        expect(
+          result.ok,
+          `${doc.id} (${doc.url}) failed: ${result.reasons.join("; ")}`,
+        ).toBe(true);
+      }
+    },
+    30_000,
+  );
 });

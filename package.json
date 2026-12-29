@@ -16,6 +16,7 @@
     "typecheck": "pnpm --filter @triage/shared build && pnpm -r typecheck",
     "test": "pnpm --filter @triage/shared build && vitest run",
     "check:api": "tsx scripts/check-api.ts",
+    "check:docs": "tsx scripts/check-doc-links.ts",
     "agent:provision": "tsx scripts/provision-agent.ts"
   },
   "devDependencies": {
