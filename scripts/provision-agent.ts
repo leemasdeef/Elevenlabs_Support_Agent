@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { isConfiguredValue, loadDotEnv } from "../apps/server/src/env.js";
 
 /**
  * Idempotent "Agents as Code" provisioning script.
@@ -10,23 +11,6 @@ import { resolve } from "node:path";
  *   pnpm agent:provision            # Create new agent (or update if ELEVENLABS_AGENT_ID is set)
  *   pnpm agent:provision --dry-run  # Print the assembled request payload without calling the API
  */
-function loadDotEnv(): void {
-  const envPath = resolve(process.cwd(), ".env");
-  if (!existsSync(envPath)) return;
-  const raw = readFileSync(envPath, "utf8");
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const eqIndex = trimmed.indexOf("=");
-    if (eqIndex <= 0) continue;
-    const key = trimmed.slice(0, eqIndex).trim();
-    const value = trimmed.slice(eqIndex + 1).trim();
-    if (!(key in process.env)) {
-      process.env[key] = value;
-    }
-  }
-}
-
 interface AgentConfig {
   name: string;
   tags?: string[];
@@ -69,7 +53,7 @@ async function main(): Promise<void> {
   }
 
   const apiKey = process.env.ELEVENLABS_API_KEY;
-  if (!apiKey || apiKey === "your_api_key_here") {
+  if (!isConfiguredValue(apiKey)) {
     console.error(
       "Missing ELEVENLABS_API_KEY. Set it in .env or pass --dry-run to inspect the payload.",
     );
@@ -77,7 +61,7 @@ async function main(): Promise<void> {
   }
 
   const existingAgentId = process.env.ELEVENLABS_AGENT_ID;
-  const isUpdate = Boolean(existingAgentId && existingAgentId !== "agent_xxx");
+  const isUpdate = isConfiguredValue(existingAgentId);
 
   const url = isUpdate
     ? `https://api.elevenlabs.io/v1/convai/agents/${encodeURIComponent(existingAgentId!)}`

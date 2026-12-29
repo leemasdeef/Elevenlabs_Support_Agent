@@ -110,11 +110,13 @@ export function createWebhooksRouter(
       if (event.type === "post_call_transcription") {
         const analysis = extractPostCallAnalysis(event);
         if (analysis) {
-          const updated = store.attachPostCallAnalysis(analysis);
+          const { matchedTicket, buffered } =
+            store.attachPostCallAnalysis(analysis);
           res.status(200).json({
             received: true,
             type: event.type,
-            matchedTicketId: updated?.id ?? null,
+            matchedTicketId: matchedTicket?.id ?? null,
+            buffered,
           });
           return;
         }

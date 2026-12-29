@@ -1,5 +1,5 @@
-import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { isConfiguredValue, loadDotEnv } from "../apps/server/src/env.js";
 
 /**
  * Lightweight API connectivity check inspired by the ElevenLabs API quickstart:
@@ -9,27 +9,10 @@ import { resolve } from "node:path";
  *   pnpm check:api           # Lists available voices (no credits used)
  *   pnpm check:api --tts     # Also generates a short test clip (output.mp3)
  */
-function loadDotEnv(): void {
-  const envPath = resolve(process.cwd(), ".env");
-  if (!existsSync(envPath)) return;
-  const raw = readFileSync(envPath, "utf8");
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const eqIndex = trimmed.indexOf("=");
-    if (eqIndex <= 0) continue;
-    const key = trimmed.slice(0, eqIndex).trim();
-    const value = trimmed.slice(eqIndex + 1).trim();
-    if (!(key in process.env)) {
-      process.env[key] = value;
-    }
-  }
-}
-
 async function main(): Promise<void> {
   loadDotEnv();
   const apiKey = process.env.ELEVENLABS_API_KEY;
-  if (!apiKey || apiKey === "your_api_key_here") {
+  if (!isConfiguredValue(apiKey)) {
     console.error(
       "Missing ELEVENLABS_API_KEY. Copy .env.example to .env and set your API key.",
     );
